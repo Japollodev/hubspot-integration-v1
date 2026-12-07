@@ -85,6 +85,16 @@ export interface ContactFields {
   job_title: string | null;
 }
 
+export type ContactLookupStatus = 'matched' | 'no_match' | 'not_checked' | 'failed';
+
+export interface ContactLookupResult {
+  status: ContactLookupStatus;
+  email: string | null;
+  contact_id: string | null;
+  record_url: string | null;
+  reason: string | null;
+}
+
 export interface UploadResponse {
   id: string;
   filename: string;
@@ -97,6 +107,7 @@ export interface UploadResponse {
     url: string | null;
     error: string | null;
   };
+  crm: ContactLookupResult | null;
   contact: ContactFields | null;
 }
 

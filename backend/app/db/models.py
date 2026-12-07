@@ -21,6 +21,13 @@ class HubSpotStatus(StrEnum):
     SKIPPED = "skipped"
 
 
+class ContactLookupStatus(StrEnum):
+    MATCHED = "matched"
+    NO_MATCH = "no_match"
+    NOT_CHECKED = "not_checked"
+    FAILED = "failed"
+
+
 class ExtractionStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -84,6 +91,18 @@ class ContactExtraction(Base):
         default=ExtractionStatus.SUCCEEDED,
         server_default=ExtractionStatus.SUCCEEDED.value,
     )
+    hubspot_lookup_status: Mapped[ContactLookupStatus | None] = mapped_column(
+        Enum(
+            ContactLookupStatus,
+            name="hubspot_lookup_status",
+            native_enum=False,
+            length=16,
+            values_callable=lambda e: [m.value for m in e],
+        )
+    )
+    hubspot_contact_id: Mapped[str | None] = mapped_column(String(64))
+    hubspot_lookup_error: Mapped[str | None] = mapped_column(Text)
+
     model: Mapped[str | None] = mapped_column(String(64))
     # {field_name: {"legibility", "source_text", "note"}} -- what was seen, for review.
     evidence: Mapped[dict[str, Any] | None] = mapped_column(JSONB)

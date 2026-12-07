@@ -15,6 +15,7 @@ dependencies = [
     "openai>=3.51.0",
     "pillow>=13.0.0",
     "pillow-heif>=1.8.1",
+    "email-validator",
 ]
 
 [dependency-groups]
@@ -51,9 +52,9 @@ packages = ["app", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Live tests call real OpenAI with your key; run with `make test-live`.
+# Live tests call real APIs. Run with make test-live or make test-live-hubspot.
 addopts = "-ra -m 'not live'"
-markers = ["live: calls the real OpenAI API (needs OPENAI_API_KEY)"]
+markers = ["live: calls a real OpenAI or HubSpot API"]
 filterwarnings = [
     "error",
     # Starlette nudges toward httpx2; httpx remains supported for TestClient.

@@ -38,6 +38,8 @@ def make_client(tmp_path: Path) -> Iterator[ClientFactory]:
             """
             overrides.setdefault("frontend_dist", tmp_path / "missing-dist")
             overrides.setdefault("openai_api_key", None)
+            overrides.setdefault("hubspot_access_token", None)
+            overrides.setdefault("hubspot_portal_id", None)
             overrides.setdefault("environment", "test")
             settings = Settings(log_json=False, **overrides)  # type: ignore[arg-type]
             app = create_app(settings)

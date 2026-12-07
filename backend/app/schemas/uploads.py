@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.db.models import ExtractionStatus, HubSpotStatus
+from app.schemas.contacts import ContactLookupResult
 
 
 class HubSpotFileResult(BaseModel):
@@ -47,3 +48,4 @@ class UploadResponse(BaseModel):
     sha256: str
     hubspot: HubSpotFileResult
     contact: ContactFields | None = None
+    crm: ContactLookupResult | None = None
