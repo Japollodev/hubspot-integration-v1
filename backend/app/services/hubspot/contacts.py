@@ -16,9 +16,15 @@ class HubSpotContact:
 
 
 class HubSpotContactsClient:
-    def __init__(self, http: httpx.AsyncClient, *, token: str) -> None:
+    def __init__(
+        self, http: httpx.AsyncClient, *, token: str, timeout_s: float | None = None
+    ) -> None:
         self._http = http
         self._token = token
+        # None keeps the shared client's default timeout.
+        self._timeout: httpx.Timeout | None = (
+            httpx.Timeout(timeout_s) if timeout_s is not None else None
+        )
 
     async def find_by_email(self, email: str) -> HubSpotContact | None:
         try:
@@ -29,12 +35,18 @@ class HubSpotContactsClient:
                     "idProperty": "email",
                     "properties": "email,firstname,lastname,phone,jobtitle",
                 },
+                timeout=self._timeout if self._timeout is not None else httpx.USE_CLIENT_DEFAULT,
             )
         except httpx.HTTPError as exc:
             raise HubSpotError(f"HubSpot unreachable: {type(exc).__name__}") from exc
 
         if response.status_code == 404:
-            return None
+            # Only HubSpot's own "no such contact" answer means no match. Any other 404 (wrong
+            # API base, proxy, path typo) is a failure: treating it as "no match" would make
+            # Step 5 create a duplicate contact on every upload.
+            if _is_object_not_found(response):
+                return None
+            raise HubSpotError("HubSpot returned 404 without OBJECT_NOT_FOUND; check the API base")
         if response.status_code == 401:
             raise HubSpotError("HubSpot returned 401: check the access token")
         if response.status_code == 403:
@@ -60,9 +72,21 @@ class HubSpotContactsClient:
         return HubSpotContact(contact_id, clean_properties.get("email") or email, clean_properties)
 
 
+def _is_object_not_found(response: httpx.Response) -> bool:
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("category") == "OBJECT_NOT_FOUND"
+
+
 def get_hubspot_contacts(request: Request) -> HubSpotContactsClient | None:
     settings: Settings = request.app.state.settings
     token = settings.hubspot_access_token
     if token is None or not token.get_secret_value():
         return None
-    return HubSpotContactsClient(request.app.state.hubspot_http, token=token.get_secret_value())
+    return HubSpotContactsClient(
+        request.app.state.hubspot_http,
+        token=token.get_secret_value(),
+        timeout_s=settings.hubspot_lookup_timeout_s,
+    )

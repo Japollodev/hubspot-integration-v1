@@ -31,6 +31,15 @@ def test_lookup_route(
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
+        if code == 404:
+            return httpx.Response(
+                404,
+                json={
+                    "status": "error",
+                    "category": "OBJECT_NOT_FOUND",
+                    "message": "Object not found.",
+                },
+            )
         return httpx.Response(code, json={"id": "42", "properties": {"email": "ada@example.com"}})
 
     app = client.app
@@ -55,3 +64,9 @@ def test_lookup_route(
         assert body["email"] == "ada@example.com"
         assert body["contact_id"] == "42"
         assert body["record_url"] == "https://app.hubspot.com/contacts/123/record/0-1/42"
+
+
+def test_lookup_route_is_disabled_in_production(make_client: ClientFactory) -> None:
+    client = make_client(environment="production", hubspot_access_token="test-token")  # noqa: S106
+    response = client.post("/api/contacts/lookup", json={"email": "ada@example.com"})
+    assert response.status_code == 404

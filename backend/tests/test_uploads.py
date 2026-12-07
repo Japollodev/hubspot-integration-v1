@@ -295,8 +295,19 @@ def test_upload_persists_crm_lookup(
     seen: list[httpx.Request] = []
     use_contacts(
         db_client,
-        lambda _: httpx.Response(
-            hubspot_code, json={"id": "42", "properties": {"email": SAMPLE_VALUES["email"]}}
+        lambda _: (
+            httpx.Response(
+                404,
+                json={
+                    "status": "error",
+                    "category": "OBJECT_NOT_FOUND",
+                    "message": "Object not found.",
+                },
+            )
+            if hubspot_code == 404
+            else httpx.Response(
+                hubspot_code, json={"id": "42", "properties": {"email": SAMPLE_VALUES["email"]}}
+            )
         ),
         seen,
     )

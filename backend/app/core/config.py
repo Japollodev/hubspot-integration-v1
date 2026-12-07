@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     hubspot_api_base: str = "https://api.hubapi.com"
     hubspot_files_folder: str = "/crm-importer/uploads"
     hubspot_timeout_s: float = 30.0
+    # Contact lookups run inline on every upload, so they fail fast instead of stalling it.
+    hubspot_lookup_timeout_s: float = 8.0
 
     @property
     def server_openai_key(self) -> str | None:
