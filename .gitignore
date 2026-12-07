@@ -40,3 +40,4 @@ fixtures/private/
 
 # HubSpot config file
 hubspot.config.yml
+archived.hubspot.config.yml
