@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     openai_api_base: str = "https://api.openai.com/v1"
     openai_timeout_s: float = 60.0
     openai_max_image_px: int = 2048  # long-edge cap for the copy sent to OpenAI
-    # HubSpot private-app token (test account). Needs the `files` scope from Step 1.
+    # HubSpot private-app token (test account). Needs the `files` scope from Step 1 files, crm.objects.contacts.read, crm.objects.contacts.write.
     hubspot_access_token: SecretStr | None = None
     hubspot_api_base: str = "https://api.hubapi.com"
     hubspot_files_folder: str = "/crm-importer/uploads"

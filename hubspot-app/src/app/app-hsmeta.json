@@ -11,15 +11,15 @@
         "oauth",
         "crm.objects.contacts.read",
         "crm.objects.contacts.write",
-        "files"
+        "files.read",
+        "files.write",
+        "files.delete"
       ],
       "optionalScopes": [],
       "conditionallyRequiredScopes": []
     },
     "permittedUrls": {
-      "fetch": [
-        "https://api.hubapi.com"
-      ],
+      "fetch": ["https://api.hubapi.com"],
       "iframe": [],
       "img": []
     },
