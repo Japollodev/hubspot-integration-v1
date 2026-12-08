@@ -38,6 +38,17 @@ The header badge should read **Backend: ok**.
 - **Config:** all settings come from env vars or `.env` via [backend/app/core/config.py](backend/app/core/config.py).
 - **API docs:** http://localhost:8000/api/docs
 
+## HubSpot contact lookup
+
+`POST /api/contacts/lookup` accepts `{"email":"ada@example.com"}` and returns the lookup
+outcome. Uploads run the same lookup after successful extraction, and the upload response
+and `GET /api/uploads/{id}` include the saved outcome as `crm`. Set `HUBSPOT_PORTAL_ID`
+to the test account's portal ID to enable links to matching contact records.
+
+`make test-live-hubspot` checks a seeded contact and a fresh email using
+`HUBSPOT_ACCESS_TOKEN`, `HUBSPOT_SEED_EMAIL`, and `HUBSPOT_SEED_CONTACT_ID` from Part A
+of the [Step 4 build plan](build_plans/step-4-hubspot-contact-lookup.md).
+
 ## Layout
 ```
 backend/app/
@@ -47,7 +58,7 @@ backend/app/
   api/routes/           one module per resource (health.py today)
   schemas/              shared Pydantic models
   services/extraction/  Step 3 & 9: OpenAI extraction, PDF input
-  services/hubspot/     Steps 4–5: lookup, create, fill-blank updates
+  services/hubspot/     Step 4: email validation, Contacts API client, lookup service
   services/pdf/         Step 6: PDF summary
   db/                   Step 8: SQLite import status
 frontend/src/

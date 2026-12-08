@@ -22,6 +22,7 @@ from app.core.errors import error_response, register_error_handlers
 from app.core.limits import UploadSizeLimitMiddleware
 from app.core.logging import configure_logging
 from app.db.engine import create_engine
+from app.services.hubspot.account import verify_hubspot_account
 from app.services.hubspot_files import create_hubspot_http
 
 API_PREFIX = "/api"
@@ -63,6 +64,16 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
         )
         app.state.sessionmaker = async_sessionmaker(engine, expire_on_commit=False)
         app.state.hubspot_http = create_hubspot_http(settings)
+        # Refuses to start if the token belongs to a different portal than HUBSPOT_PORTAL_ID.
+        # Step 5 writes should require this to be True.
+        try:
+            app.state.hubspot_account_verified = await verify_hubspot_account(
+                app.state.hubspot_http, settings
+            )
+        except Exception:
+            await app.state.hubspot_http.aclose()
+            await engine.dispose()
+            raise
         # One shared connection pool for OpenAI; each request brings its own key (BYOK).
         app.state.openai_http = openai.DefaultAsyncHttpxClient(timeout=settings.openai_timeout_s)
         try:

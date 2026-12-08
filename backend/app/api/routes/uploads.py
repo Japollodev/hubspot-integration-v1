@@ -10,8 +10,15 @@ from sqlalchemy.orm import defer
 
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.db.models import ContactExtraction, ExtractionStatus, HubSpotStatus, Upload
+from app.db.models import (
+    ContactExtraction,
+    ContactLookupStatus,
+    ExtractionStatus,
+    HubSpotStatus,
+    Upload,
+)
 from app.db.session import get_session
+from app.schemas.contacts import ContactLookupResult
 from app.schemas.uploads import (
     ContactFields,
     FieldEvidenceOut,
@@ -24,6 +31,9 @@ from app.services.extraction import (
     OpenAIKeyError,
     get_contact_extractor,
 )
+from app.services.hubspot.contacts import HubSpotContactsClient, get_hubspot_contacts
+from app.services.hubspot.email import normalize_email
+from app.services.hubspot.lookup import contact_record_url, lookup_contact
 from app.services.hubspot_files import HubSpotError, HubSpotFilesClient, get_hubspot_files
 from app.services.uploads import read_and_validate
 
@@ -38,6 +48,7 @@ async def create_upload(
     file: Annotated[UploadFile, File(description="Business-card photo (JPEG/PNG/WebP/HEIC)")],
     session: Annotated[AsyncSession, Depends(get_session)],
     hubspot: Annotated[HubSpotFilesClient | None, Depends(get_hubspot_files)],
+    contacts: Annotated[HubSpotContactsClient | None, Depends(get_hubspot_contacts)],
     extractor: Annotated[ContactExtractor, Depends(get_contact_extractor)],
 ) -> UploadResponse:
     settings: Settings = request.app.state.settings
@@ -68,6 +79,9 @@ async def create_upload(
             "Contact extraction failed",
             extra={"upload_id": str(upload.id), "error_code": exc.code},
         )
+        lookup = ContactLookupResult(
+            status=ContactLookupStatus.NOT_CHECKED, reason="contact extraction failed"
+        )
         extraction = ContactExtraction(
             upload_id=upload.id,
             extractor=extractor.name,
@@ -76,6 +90,7 @@ async def create_upload(
             error=str(exc),
         )
     else:
+        lookup = await lookup_contact(contacts, fields.email, portal_id=settings.hubspot_portal_id)
         extraction = ContactExtraction(
             upload_id=upload.id,
             extractor=extractor.name,
@@ -84,6 +99,9 @@ async def create_upload(
             evidence={name: asdict(ev) for name, ev in fields.evidence.items()} or None,
             **fields.values(),
         )
+    extraction.hubspot_lookup_status = lookup.status
+    extraction.hubspot_contact_id = lookup.contact_id
+    extraction.hubspot_lookup_error = lookup.reason
     session.add(extraction)
 
     # 3. HubSpot Files. A failure here is recorded, not raised: the upload itself succeeded.
@@ -112,6 +130,7 @@ async def create_upload(
             "hubspot_status": upload.hubspot_status.value,
             "extractor": extraction.extractor,
             "extraction_status": extraction.status.value,
+            "lookup_status": lookup.status.value,
         },
     )
     if key_error is not None:
@@ -121,11 +140,12 @@ async def create_upload(
             status_code=401,
             details={"upload_id": str(upload.id)},
         )
-    return _to_response(upload, extraction)
+    return _to_response(upload, extraction, portal_id=settings.hubspot_portal_id)
 
 
 @router.get("/uploads/{upload_id}")
 async def get_upload(
+    request: Request,
     upload_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> UploadResponse:
@@ -140,10 +160,27 @@ async def get_upload(
     if row is None:
         raise AppError("Upload not found.", code="upload_not_found", status_code=404)
     upload, extraction = row
-    return _to_response(upload, extraction)
+    settings: Settings = request.app.state.settings
+    return _to_response(upload, extraction, portal_id=settings.hubspot_portal_id)
 
 
-def _to_response(upload: Upload, extraction: ContactExtraction | None) -> UploadResponse:
+def _to_response(
+    upload: Upload, extraction: ContactExtraction | None, *, portal_id: str | None
+) -> UploadResponse:
+    crm = None
+    if extraction is not None and extraction.hubspot_lookup_status is not None:
+        status = extraction.hubspot_lookup_status
+        crm = ContactLookupResult(
+            status=status,
+            email=(
+                normalize_email(extraction.email)
+                if status != ContactLookupStatus.NOT_CHECKED
+                else None
+            ),
+            contact_id=extraction.hubspot_contact_id,
+            record_url=contact_record_url(portal_id, extraction.hubspot_contact_id),
+            reason=extraction.hubspot_lookup_error,
+        )
     return UploadResponse(
         id=upload.id,
         filename=upload.original_filename,
@@ -156,6 +193,7 @@ def _to_response(upload: Upload, extraction: ContactExtraction | None) -> Upload
             url=upload.hubspot_url,
             error=upload.hubspot_error,
         ),
+        crm=crm,
         contact=(
             ContactFields(
                 extractor=extraction.extractor,

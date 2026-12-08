@@ -2,9 +2,10 @@
 
 from fastapi import APIRouter
 
-from app.api.routes import health, openai, uploads
+from app.api.routes import contacts, health, openai, uploads
 
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(contacts.router)
 api_router.include_router(uploads.router)
 api_router.include_router(openai.router)

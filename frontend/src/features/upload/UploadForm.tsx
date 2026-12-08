@@ -4,6 +4,7 @@ import {
   getOpenAIStatus,
   OPENAI_KEY_ERRORS,
   uploadPhoto,
+  type ContactLookupResult,
   type HubSpotStatus,
   type UploadResponse,
 } from '../../lib/api';
@@ -252,8 +253,41 @@ function UploadResult({ result }: { result: UploadResponse }) {
             <p className="mt-1 text-xs text-amber-800">{result.hubspot.error}</p>
           )}
         </dd>
+        {result.crm && (
+          <>
+            <dt className="text-slate-500">HubSpot contact</dt>
+            <dd>
+              <CrmMatch crm={result.crm} />
+            </dd>
+          </>
+        )}
       </dl>
       {result.contact && <ContactCard contact={result.contact} />}
     </div>
   );
+}
+
+function CrmMatch({ crm }: { crm: ContactLookupResult }) {
+  switch (crm.status) {
+    case 'matched': {
+      const label = `Existing contact #${crm.contact_id}`;
+      return crm.record_url ? (
+        <a className="text-blue-700 underline" href={crm.record_url}>
+          {label}
+        </a>
+      ) : (
+        label
+      );
+    }
+    case 'no_match':
+      return 'New contact (not in HubSpot yet)';
+    case 'not_checked':
+      return crm.reason ? `Not checked: ${crm.reason}` : 'Not checked';
+    case 'failed':
+      return (
+        <span className="text-amber-800">
+          {crm.reason ? `Lookup failed: ${crm.reason}` : 'Lookup failed'}
+        </span>
+      );
+  }
 }

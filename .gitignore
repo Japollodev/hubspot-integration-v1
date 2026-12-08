@@ -37,3 +37,7 @@ fixtures/private/
 .vscode/*
 !.vscode/extensions.json
 *.swp
+
+# HubSpot config file
+hubspot.config.yml
+archived.hubspot.config.yml

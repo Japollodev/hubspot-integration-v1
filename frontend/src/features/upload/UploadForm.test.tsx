@@ -7,6 +7,8 @@ import { MAX_UPLOAD_BYTES, UploadForm } from './UploadForm';
 
 const USER_KEY = 'sk-test-user-key-abcd';
 
+const recordUrl = 'https://app.hubspot.com/contacts/123/record/0-1/42';
+
 const result: UploadResponse = {
   id: '6f1c',
   filename: 'card.jpg',
@@ -14,6 +16,13 @@ const result: UploadResponse = {
   size_bytes: 12345,
   sha256: 'abc',
   hubspot: { status: 'uploaded', file_id: '987', url: null, error: null },
+  crm: {
+    status: 'matched',
+    email: 'ada.lovelace@example.com',
+    contact_id: '42',
+    record_url: recordUrl,
+    reason: null,
+  },
   contact: {
     extractor: 'sample',
     status: 'succeeded',
@@ -97,12 +106,32 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     expect(screen.getByText(/12\.1 KB/)).toBeInTheDocument();
     expect(screen.getByText('Saved to HubSpot')).toBeInTheDocument();
     expect(screen.getByText('file #987')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Existing contact #42' })).toHaveAttribute(
+      'href',
+      recordUrl,
+    );
 
     const [url, init] = uploadCalls(fetchSpy)[0]!;
     expect(url).toBe('/api/uploads');
     expect(init?.method).toBe('POST');
     expect((init?.body as FormData).get('file')).toBeInstanceOf(File);
     expect((init?.headers as Record<string, string>)['X-OpenAI-Key']).toBe(USER_KEY);
+  });
+
+  it.each([
+    ['no_match', null, 'New contact (not in HubSpot yet)'],
+    ['not_checked', 'email missing or invalid', 'Not checked: email missing or invalid'],
+    ['failed', 'HubSpot returned 500', 'Lookup failed: HubSpot returned 500'],
+  ] as const)('shows the CRM outcome for %s', async (status, reason, label) => {
+    const crm = { status, reason, email: null, contact_id: null, record_url: null };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, crm } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(await screen.findByText(label)).toBeInTheDocument();
   });
 
   it('shows the sample contact fields after upload', async () => {

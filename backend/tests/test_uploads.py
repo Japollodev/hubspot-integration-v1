@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import asyncpg  # type: ignore[import-untyped]
@@ -10,9 +11,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.services.extraction import ExtractedContact, get_contact_extractor
+from app.services.hubspot.contacts import HubSpotContactsClient, get_hubspot_contacts
 from app.services.hubspot_files import HubSpotFilesClient, get_hubspot_files
 from app.services.uploads import ValidatedImage, detect_image_type, sanitize_filename
 from tests.conftest import ClientFactory, asyncpg_dsn
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 1020  # 1 KiB, valid JPEG signature
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
@@ -75,6 +79,18 @@ def use_hubspot(client: TestClient, handler: Handler, seen: list[httpx.Request])
     )
     fake = HubSpotFilesClient(http, token="test-token", folder_path="/test-folder")  # noqa: S106
     client.app.dependency_overrides[get_hubspot_files] = lambda: fake  # type: ignore[attr-defined]
+
+
+def use_contacts(client: TestClient, handler: Handler, seen: list[httpx.Request]) -> None:
+    def recording(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return handler(request)
+
+    http = httpx.AsyncClient(
+        base_url="https://api.hubapi.test", transport=httpx.MockTransport(recording)
+    )
+    fake = HubSpotContactsClient(http, token="test-token")  # noqa: S106
+    client.app.dependency_overrides[get_hubspot_contacts] = lambda: fake  # type: ignore[attr-defined]
 
 
 def post_file(client: TestClient, data: bytes, name: str = "card.jpg") -> httpx2.Response:
@@ -150,6 +166,8 @@ def test_no_token_skips_hubspot(db_client: TestClient, clean_db: str) -> None:
     res = post_file(db_client, PNG, name="card.png")
     assert res.status_code == 200
     assert res.json()["hubspot"]["status"] == "skipped"
+    assert res.json()["crm"]["status"] == "not_checked"
+    assert res.json()["crm"]["reason"] == "no HubSpot token"
     assert res.json()["content_type"] == "image/png"
     assert fetch_upload(clean_db, res.json()["id"])["hubspot_status"] == "skipped"
 
@@ -181,8 +199,14 @@ def test_extractor_is_injectable_and_blanks_stay_blank(
 
     db_client.app.dependency_overrides[get_contact_extractor] = UnreadableEmail  # type: ignore[attr-defined]
 
-    body = post_file(db_client, JPEG).json()
+    seen: list[httpx.Request] = []
+    use_contacts(db_client, lambda _: httpx.Response(500), seen)
+    photo = FIXTURES.joinpath("card_blurry_email.png").read_bytes()
+    body = post_file(db_client, photo, "card_blurry_email.png").json()
 
+    assert body["crm"]["status"] == "not_checked"
+    assert body["crm"]["reason"] == "email missing or invalid"
+    assert seen == []
     assert body["contact"]["extractor"] == "fake"
     assert body["contact"]["first_name"] == "Grace"
     assert body["contact"]["email"] is None
@@ -259,3 +283,62 @@ def test_huge_request_rejected_by_content_length(make_client: ClientFactory) -> 
     res = post_file(client, JPEG[:4] + b"\x00" * (2 * 1024 * 1024))
     assert res.status_code == 413
     assert res.json()["error"]["code"] == "file_too_large"
+
+
+@pytest.mark.parametrize(
+    ("hubspot_code", "status", "contact_id"),
+    [(200, "matched", "42"), (404, "no_match", None), (500, "failed", None)],
+)
+def test_upload_persists_crm_lookup(
+    db_client: TestClient, clean_db: str, hubspot_code: int, status: str, contact_id: str | None
+) -> None:
+    seen: list[httpx.Request] = []
+    use_contacts(
+        db_client,
+        lambda _: (
+            httpx.Response(
+                404,
+                json={
+                    "status": "error",
+                    "category": "OBJECT_NOT_FOUND",
+                    "message": "Object not found.",
+                },
+            )
+            if hubspot_code == 404
+            else httpx.Response(
+                hubspot_code, json={"id": "42", "properties": {"email": SAMPLE_VALUES["email"]}}
+            )
+        ),
+        seen,
+    )
+    photo = FIXTURES.joinpath("card_clear.png").read_bytes()
+    response = post_file(db_client, photo, "card_clear.png")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["crm"]["status"] == status
+    assert body["crm"]["contact_id"] == contact_id
+    assert body["crm"]["email"] == SAMPLE_VALUES["email"]
+    assert len(seen) == 1
+    row = fetch_extraction(clean_db, body["id"])
+    assert row["hubspot_lookup_status"] == status
+    assert row["hubspot_contact_id"] == contact_id
+    assert row["hubspot_lookup_error"] == body["crm"]["reason"]
+    assert db_client.get(f"/api/uploads/{body['id']}").json()["crm"] == body["crm"]
+
+
+def test_legacy_upload_has_no_crm_result(db_client: TestClient, clean_db: str) -> None:
+    body = post_file(db_client, JPEG).json()
+
+    async def clear_lookup() -> None:
+        conn = await asyncpg.connect(asyncpg_dsn(clean_db))
+        try:
+            await conn.execute(
+                "UPDATE contact_extractions SET hubspot_lookup_status = NULL "
+                "WHERE upload_id = $1::uuid",
+                body["id"],
+            )
+        finally:
+            await conn.close()
+
+    asyncio.run(clear_lookup())
+    assert db_client.get(f"/api/uploads/{body['id']}").json()["crm"] is None
