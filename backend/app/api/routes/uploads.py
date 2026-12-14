@@ -197,7 +197,9 @@ def _save_result(save: ContactSave | None, *, portal_id: str | None) -> ContactS
         contact_id=save.hubspot_contact_id,
         record_url=contact_record_url(portal_id, save.hubspot_contact_id),
         filled_fields=list(save.filled_fields or []),
-        conflicts={name: FieldConflict(**c) for name, c in (save.conflicts or {}).items()},
+        conflicts={
+            name: FieldConflict.model_validate(c) for name, c in (save.conflicts or {}).items()
+        },
         note_id=save.hubspot_note_id,
         reason=save.reason,
     )

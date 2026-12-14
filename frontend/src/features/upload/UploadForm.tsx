@@ -328,7 +328,18 @@ function ContactLink({ save, label }: { save: ContactSaveResult; label: string }
   );
 }
 
+const fieldLabel = (name: string) => name.replace(/_/g, ' ');
+
 function SaveOutcome({ save }: { save: ContactSaveResult }) {
+  return (
+    <>
+      <SaveStatus save={save} />
+      <SaveConflicts conflicts={save.conflicts} />
+    </>
+  );
+}
+
+function SaveStatus({ save }: { save: ContactSaveResult }) {
   const reason = save.reason ? `: ${save.reason}` : '';
   switch (save.status) {
     case 'created':
@@ -337,11 +348,20 @@ function SaveOutcome({ save }: { save: ContactSaveResult }) {
       return (
         <ContactLink
           save={save}
-          label={`Updated contact #${save.contact_id}: filled ${save.filled_fields.join(', ')}`}
+          label={`Updated contact #${save.contact_id}: filled ${save.filled_fields.map(fieldLabel).join(', ')}`}
         />
       );
     case 'unchanged':
-      return <ContactLink save={save} label={`Already in HubSpot (#${save.contact_id})`} />;
+      return (
+        <ContactLink
+          save={save}
+          label={
+            Object.keys(save.conflicts).length > 0
+              ? `Not changed (#${save.contact_id})`
+              : `Already up to date (#${save.contact_id})`
+          }
+        />
+      );
     case 'needs_review':
       return <span className="text-amber-800">{`Needs review${reason}`}</span>;
     case 'blocked':
@@ -349,4 +369,33 @@ function SaveOutcome({ save }: { save: ContactSaveResult }) {
     case 'failed':
       return <span className="text-amber-800">{`Save failed${reason}`}</span>;
   }
+}
+
+/** Step 5b: values that differ from HubSpot are never overwritten; list them for review. */
+function SaveConflicts({ conflicts }: { conflicts: ContactSaveResult['conflicts'] }) {
+  const entries = Object.entries(conflicts);
+  if (entries.length === 0) return null;
+  return (
+    <table className="mt-2 text-xs" aria-label="Conflicts">
+      <caption className="text-left text-amber-800">
+        {`${entries.length} ${entries.length === 1 ? 'field differs' : 'fields differ'} from HubSpot (not changed)`}
+      </caption>
+      <thead>
+        <tr className="text-slate-500">
+          <th className="pr-3 text-left font-normal">Field</th>
+          <th className="pr-3 text-left font-normal">HubSpot</th>
+          <th className="pr-3 text-left font-normal">Upload</th>
+        </tr>
+      </thead>
+      <tbody>
+        {entries.map(([name, c]) => (
+          <tr key={name}>
+            <td className="pr-3">{fieldLabel(name)}</td>
+            <td className="pr-3">{c.hubspot}</td>
+            <td className="pr-3">{c.extracted}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }

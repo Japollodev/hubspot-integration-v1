@@ -10,7 +10,7 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from app.services.extraction import ExtractedContact, get_contact_extractor
+from app.services.extraction import ExtractedContact, FieldEvidence, get_contact_extractor
 from app.services.hubspot.contacts import HubSpotContactsClient, get_hubspot_contacts
 from app.services.hubspot_files import HubSpotFilesClient, get_hubspot_files
 from app.services.uploads import ValidatedImage, detect_image_type, sanitize_filename
@@ -344,8 +344,49 @@ def fetch_save(database_url: str, upload_id: str) -> dict[str, Any]:
     )
 
 
+# The sample extractor keeps no evidence, so Step 5 never writes it automatically. Tests that
+# expect a write use this card instead: same values, every field read "clear".
+CLEAR_CARD = ExtractedContact(
+    **{k: v for k, v in SAMPLE_VALUES.items() if k != "extractor"},
+    evidence={
+        name: FieldEvidence("clear", value)
+        for name, value in SAMPLE_VALUES.items()
+        if name != "extractor"
+    },
+)
+
+
+def use_extractor(client: TestClient, contact: ExtractedContact) -> None:
+    class Fake:
+        name = "fake"
+
+        async def extract(self, image: ValidatedImage) -> ExtractedContact:
+            return contact
+
+    client.app.dependency_overrides[get_contact_extractor] = Fake  # type: ignore[attr-defined]
+
+
+def existing_contact(**props: str | None) -> httpx.Response:
+    return httpx.Response(
+        200, json={"id": "42", "properties": {"email": SAMPLE_VALUES["email"], **props}}
+    )
+
+
+def test_sample_without_evidence_needs_review(db_client: TestClient, clean_db: str) -> None:
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    seen: list[httpx.Request] = []
+    use_contacts(db_client, lambda _: hubspot_contact_not_found(), seen)
+
+    body = post_file(db_client, JPEG).json()
+
+    assert body["save"]["status"] == "needs_review"
+    assert "no legibility evidence" in body["save"]["reason"]
+    assert [r.method for r in seen] == ["GET"]  # the Step 4 lookup only, no write
+
+
 def test_save_is_blocked_until_test_account_confirmed(db_client: TestClient, clean_db: str) -> None:
     """Tests run with environment=test, so startup never confirms the account."""
+    use_extractor(db_client, CLEAR_CARD)
     seen: list[httpx.Request] = []
     use_contacts(db_client, lambda _: hubspot_contact_not_found(), seen)
 
@@ -359,6 +400,7 @@ def test_save_is_blocked_until_test_account_confirmed(db_client: TestClient, cle
 
 def test_upload_creates_contact_when_no_match(db_client: TestClient, clean_db: str) -> None:
     db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, CLEAR_CARD)
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -378,39 +420,99 @@ def test_upload_creates_contact_when_no_match(db_client: TestClient, clean_db: s
     assert db_client.get(f"/api/uploads/{body['id']}").json()["save"] == body["save"]
 
 
-def test_upload_match_is_not_written(db_client: TestClient, clean_db: str) -> None:
+def test_upload_match_with_same_values_is_unchanged(db_client: TestClient, clean_db: str) -> None:
     db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, CLEAR_CARD)
     seen: list[httpx.Request] = []
-    use_contacts(
-        db_client,
-        lambda _: httpx.Response(200, json={"id": "42", "properties": {"email": "x"}}),
-        seen,
+    same = existing_contact(
+        firstname="ADA",
+        lastname="lovelace ",
+        phone="15550100",
+        jobtitle="head of engineering",
+        website="https://example.com/",
     )
+    use_contacts(db_client, lambda _: same, seen)
 
     body = post_file(db_client, JPEG).json()
 
     assert body["save"]["status"] == "unchanged"
     assert body["save"]["contact_id"] == "42"
+    assert body["save"]["filled_fields"] == []
+    assert body["save"]["conflicts"] == {}
     assert all(r.method == "GET" for r in seen)
+    assert fetch_save(clean_db, body["id"])["status"] == "unchanged"
+
+
+def test_upload_match_fills_blank_phone(db_client: TestClient, clean_db: str) -> None:
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, CLEAR_CARD)
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PATCH":
+            return existing_contact(phone=SAMPLE_VALUES["phone"])
+        return existing_contact(
+            firstname="Ada",
+            lastname="Lovelace",
+            phone=None,
+            jobtitle="Head of Engineering",
+            website="www.example.com",
+        )
+
+    use_contacts(db_client, handler, seen)
+    body = post_file(db_client, JPEG).json()
+
+    assert body["save"]["status"] == "updated"
+    assert body["save"]["filled_fields"] == ["phone"]
+    patch = seen[-1]
+    assert patch.method == "PATCH"
+    assert json.loads(patch.content) == {"properties": {"phone": SAMPLE_VALUES["phone"]}}
+    row = fetch_save(clean_db, body["id"])
+    assert (row["status"], json.loads(row["filled_fields"])) == ("updated", ["phone"])
+    assert db_client.get(f"/api/uploads/{body['id']}").json()["save"] == body["save"]
+
+
+def test_upload_match_holds_conflicts(db_client: TestClient, clean_db: str) -> None:
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, CLEAR_CARD)
+    seen: list[httpx.Request] = []
+    use_contacts(
+        db_client,
+        lambda _: existing_contact(
+            firstname="Ada",
+            lastname="Lovelace",
+            phone="+1 555 9999",
+            jobtitle="CTO",
+            website="www.example.com",
+        ),
+        seen,
+    )
+
+    body = post_file(db_client, JPEG).json()
+
+    save = body["save"]
+    assert save["status"] == "unchanged"
+    assert save["conflicts"] == {
+        "phone": {"hubspot": "+1 555 9999", "extracted": SAMPLE_VALUES["phone"]},
+        "job_title": {"hubspot": "CTO", "extracted": SAMPLE_VALUES["job_title"]},
+    }
+    assert "not changed: job title, phone" in save["reason"]
+    assert all(r.method == "GET" for r in seen)  # conflicts are never written
+    row = fetch_save(clean_db, body["id"])
+    assert set(json.loads(row["conflicts"])) == {"phone", "job_title"}
+    assert db_client.get(f"/api/uploads/{body['id']}").json()["save"] == save
 
 
 def test_unreadable_email_needs_review_and_writes_nothing(
     db_client: TestClient, clean_db: str
 ) -> None:
     db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
-
-    class NoEmail:
-        name = "fake"
-
-        async def extract(self, image: ValidatedImage) -> ExtractedContact:
-            return ExtractedContact(first_name="Grace", email=None)
-
-    db_client.app.dependency_overrides[get_contact_extractor] = NoEmail  # type: ignore[attr-defined]
+    use_extractor(db_client, ExtractedContact(first_name="Grace", email=None))
     seen: list[httpx.Request] = []
     use_contacts(db_client, lambda _: httpx.Response(500), seen)
 
     body = post_file(db_client, JPEG).json()
 
     assert body["save"]["status"] == "needs_review"
-    assert body["save"]["reason"] == "email missing or invalid"
+    assert body["save"]["reason"].startswith("email missing or invalid")
     assert seen == []

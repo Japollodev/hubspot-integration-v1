@@ -147,7 +147,7 @@ describe('UploadForm (with a saved OpenAI key)', () => {
 
   it.each([
     ['created', '77', null, 'Created contact #77'],
-    ['unchanged', '42', null, 'Already in HubSpot (#42)'],
+    ['unchanged', '42', null, 'Already up to date (#42)'],
     ['needs_review', null, 'email missing or invalid', 'Needs review: email missing or invalid'],
     ['blocked', null, 'no HubSpot token', 'Not saved: no HubSpot token'],
     ['failed', null, 'HubSpot returned 500', 'Save failed: HubSpot returned 500'],
@@ -169,6 +169,48 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     selectAndUpload();
 
     expect(await screen.findByText(label)).toBeInTheDocument();
+  });
+
+  it('names the filled fields for an updated contact', async () => {
+    const save = {
+      ...result.save!,
+      status: 'updated' as const,
+      contact_id: '42',
+      filled_fields: ['phone', 'job_title'],
+    };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(
+      await screen.findByText('Updated contact #42: filled phone, job title'),
+    ).toBeInTheDocument();
+  });
+
+  it('lists conflicts as not changed', async () => {
+    const save = {
+      ...result.save!,
+      status: 'unchanged' as const,
+      contact_id: '42',
+      reason: 'differs from HubSpot, not changed: job title',
+      conflicts: { job_title: { hubspot: 'CTO', extracted: 'Head of Engineering' } },
+    };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(await screen.findByText('Not changed (#42)')).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Conflicts' });
+    expect(table).toHaveTextContent('1 field differs from HubSpot (not changed)');
+    expect(table).toHaveTextContent('job title');
+    expect(table).toHaveTextContent('CTO');
+    expect(table).toHaveTextContent('Head of Engineering');
   });
 
   it('opens the created contact in a new tab', async () => {

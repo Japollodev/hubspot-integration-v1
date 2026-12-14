@@ -26,13 +26,23 @@ ADA = ExtractedContact(
     job_title=None,
     evidence={
         "first_name": FieldEvidence("clear", "Ada"),
+        "last_name": FieldEvidence("clear", "Lovelace"),
         "email": FieldEvidence("clear", "Ada.Lovelace@Example.com"),
+        "phone": FieldEvidence("clear", "+1 555 0100"),
         "job_title": FieldEvidence("absent"),
     },
 )
 
 
-def contact_json(contact_id: str = "42", **props: str) -> dict[str, object]:
+def clear(**values: str) -> ExtractedContact:
+    """A contact where every given value was read clearly."""
+    return ExtractedContact(
+        **values,
+        evidence={name: FieldEvidence("clear", value) for name, value in values.items()},
+    )
+
+
+def contact_json(contact_id: str = "42", **props: str | None) -> dict[str, object]:
     return {"id": contact_id, "properties": {"email": "ada.lovelace@example.com", **props}}
 
 
@@ -135,10 +145,74 @@ def test_no_match_creates_contact() -> None:
     assert json.loads(create.content) == {"properties": contact_properties(ADA)}
 
 
-def test_match_does_not_write() -> None:
-    outcome, seen = run_save(lambda _: httpx.Response(200, json=contact_json("42")))
+def test_match_with_same_values_is_unchanged() -> None:
+    same = contact_json("42", firstname="ADA", lastname="lovelace", phone="15550100")
+    outcome, seen = run_save(lambda _: httpx.Response(200, json=same))
     assert outcome == SaveOutcome(ContactSaveStatus.UNCHANGED, contact_id="42")
     assert [r.method for r in seen] == ["GET"]
+
+
+def test_match_fills_only_blank_fields() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PATCH":
+            return httpx.Response(200, json=contact_json("42", phone="+1 555 0100"))
+        return httpx.Response(
+            200, json=contact_json("42", firstname="Ada", lastname=None, phone="")
+        )
+
+    outcome, seen = run_save(handler)
+
+    assert outcome == SaveOutcome(
+        ContactSaveStatus.UPDATED, contact_id="42", filled_fields=["last_name", "phone"]
+    )
+    get, patch = seen
+    assert get.method == "GET"
+    assert patch.method == "PATCH"
+    assert patch.url.path == "/crm/v3/objects/contacts/42"
+    assert json.loads(patch.content) == {
+        "properties": {"lastname": "Lovelace", "phone": "+1 555 0100"}
+    }
+
+
+def test_conflicts_are_recorded_and_never_sent() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PATCH":
+            return httpx.Response(200, json=contact_json("42"))
+        return httpx.Response(
+            200,
+            json=contact_json("42", firstname="Augusta", lastname=None, phone="+1 555 9999"),
+        )
+
+    outcome, seen = run_save(handler)
+
+    assert outcome.status == ContactSaveStatus.UPDATED  # the safe fill still goes through
+    assert outcome.filled_fields == ["last_name"]
+    assert outcome.conflicts == {
+        "first_name": {"hubspot": "Augusta", "extracted": "Ada"},
+        "phone": {"hubspot": "+1 555 9999", "extracted": "+1 555 0100"},
+    }
+    assert outcome.reason == "differs from HubSpot, not changed: first name, phone"
+    patch = seen[-1]
+    assert json.loads(patch.content) == {"properties": {"lastname": "Lovelace"}}
+
+
+def test_only_conflicts_is_unchanged_with_no_write() -> None:
+    existing = contact_json("42", firstname="Ada", lastname="King", phone="+1 555 0100")
+    outcome, seen = run_save(lambda _: httpx.Response(200, json=existing))
+    assert outcome.status == ContactSaveStatus.UNCHANGED
+    assert outcome.conflicts == {"last_name": {"hubspot": "King", "extracted": "Lovelace"}}
+    assert [r.method for r in seen] == ["GET"]
+
+
+def test_update_failure_is_failed() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PATCH":
+            return httpx.Response(403, json={})
+        return httpx.Response(200, json=contact_json("42"))
+
+    outcome, _ = run_save(handler)
+    assert outcome.status == ContactSaveStatus.FAILED
+    assert "crm.objects.contacts.write" in (outcome.reason or "")
 
 
 def test_409_returns_existing_contact_not_a_duplicate() -> None:
@@ -151,13 +225,39 @@ def test_409_returns_existing_contact_not_a_duplicate() -> None:
             # First lookup: not there yet. After the 409: someone else created it.
             if lookups == 1:
                 return hubspot_contact_not_found()
-            return httpx.Response(200, json=contact_json("99"))
+            return httpx.Response(
+                200,
+                json=contact_json("99", firstname="Ada", lastname="Lovelace", phone="+1 555 0100"),
+            )
         return httpx.Response(409, json={"message": "Contact already exists. Existing ID: 99"})
 
     outcome, seen = run_save(handler)
 
+    # The 409 contact is treated as a match: same ID, no second create, same merge rules.
     assert outcome == SaveOutcome(ContactSaveStatus.UNCHANGED, contact_id="99")
     assert [r.method for r in seen] == ["GET", "POST", "GET"]
+
+
+def test_409_then_fills_blanks_on_the_existing_contact() -> None:
+    lookups = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal lookups
+        if request.method == "GET":
+            lookups += 1
+            if lookups == 1:
+                return hubspot_contact_not_found()
+            return httpx.Response(200, json=contact_json("99", firstname="Ada", lastname=None))
+        if request.method == "POST":
+            return httpx.Response(409, json={"message": "Contact already exists. Existing ID: 99"})
+        return httpx.Response(200, json=contact_json("99"))
+
+    outcome, seen = run_save(handler)
+
+    assert outcome.status == ContactSaveStatus.UPDATED
+    assert outcome.contact_id == "99"
+    assert outcome.filled_fields == ["last_name", "phone"]
+    assert [r.method for r in seen] == ["GET", "POST", "GET", "PATCH"]
 
 
 @pytest.mark.parametrize(
@@ -201,7 +301,10 @@ def test_unclear_website_is_left_blank_not_held_for_review() -> None:
     contact = ExtractedContact(
         email="ada@example.com",
         website=None,
-        evidence={"website": FieldEvidence("partial", "www.exa?ple.com")},
+        evidence={
+            "email": FieldEvidence("clear", "ada@example.com"),
+            "website": FieldEvidence("partial", "www.exa?ple.com"),
+        },
     )
     assert review_reasons(contact) == []
 
@@ -209,3 +312,87 @@ def test_unclear_website_is_left_blank_not_held_for_review() -> None:
 def test_website_is_written_when_present() -> None:
     contact = ExtractedContact(email="ada@example.com", website="www.example.com")
     assert contact_properties(contact)["website"] == "www.example.com"
+
+
+def test_unclear_website_value_is_held() -> None:
+    contact = ExtractedContact(
+        email="ada@example.com",
+        website="www.exa?ple.com",
+        evidence={
+            "email": FieldEvidence("clear", "ada@example.com"),
+            "website": FieldEvidence("partial", "www.exa?ple.com"),
+        },
+    )
+    assert review_reasons(contact) == ["website is partial"]
+
+
+# --- 5A review: allowlist + value checks ------------------------------------------------------
+
+
+def test_value_without_evidence_needs_review() -> None:
+    """H3: missing evidence must block the write, not count as clear."""
+    contact = ExtractedContact(email="ada@example.com", phone="+1 555 0100")
+    reasons = review_reasons(contact)
+    assert "email has no legibility evidence" in reasons
+    assert "phone has no legibility evidence" in reasons
+    outcome, seen = run_save(lambda _: httpx.Response(500), contact)
+    assert outcome.status == ContactSaveStatus.NEEDS_REVIEW
+    assert seen == []
+
+
+def test_value_with_absent_evidence_needs_review() -> None:
+    contact = ExtractedContact(
+        email="ada@example.com",
+        phone="+1 555 0100",
+        evidence={
+            "email": FieldEvidence("clear"),
+            "phone": FieldEvidence("absent"),
+        },
+    )
+    assert review_reasons(contact) == ["phone is absent"]
+
+
+def test_reason_is_not_repeated() -> None:
+    contact = ExtractedContact(
+        email="ada@example.com",
+        phone="555-01?-2000",
+        evidence={
+            "email": FieldEvidence("clear"),
+            "phone": FieldEvidence("partial", "555-01?-2000"),
+        },
+    )
+    assert review_reasons(contact).count("phone is partial") == 1
+
+
+@pytest.mark.parametrize(
+    ("values", "reason"),
+    [
+        ({"job_title": "x" * 300}, "job title is too long"),
+        ({"first_name": "Ada\x00"}, "first name contains control characters"),
+        ({"phone": "call me maybe"}, "phone has unexpected characters"),
+        ({"phone": "=1+2"}, "phone has unexpected characters"),
+        ({"phone": "555-01"}, "phone has too few digits"),
+    ],
+)
+def test_bad_values_need_review_without_any_call(values: dict[str, str], reason: str) -> None:
+    """M1: card text is untrusted; odd values are held, never written."""
+    contact = clear(email="ada@example.com", **values)
+    assert reason in review_reasons(contact)
+    outcome, seen = run_save(lambda _: httpx.Response(500), contact)
+    assert outcome.status == ContactSaveStatus.NEEDS_REVIEW
+    assert seen == []
+
+
+def test_clear_helper_contact_is_a_clear_case() -> None:
+    assert review_reasons(clear(email="ada@example.com", phone="+1 (555) 010-2000")) == []
+
+
+def test_unexpected_error_is_failed_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M3: a bug past the HubSpot client still leaves a FAILED outcome, not a 500."""
+
+    async def boom(self: HubSpotContactsClient, email: str) -> None:
+        raise KeyError("surprise")
+
+    monkeypatch.setattr(HubSpotContactsClient, "find_by_email", boom)
+    outcome, _ = run_save(lambda _: httpx.Response(200, json=contact_json()))
+    assert outcome == SaveOutcome(ContactSaveStatus.FAILED, reason="unexpected error while saving")

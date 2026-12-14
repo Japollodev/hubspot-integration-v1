@@ -143,7 +143,7 @@ class ContactSave(Base):
             values_callable=lambda e: [m.value for m in e],
         )
     )
-    hubspot_contact_id: Mapped[str | None] = mapped_column(String(64))
+    hubspot_contact_id: Mapped[str | None] = mapped_column(String(64), index=True)
     # Field names written to an existing contact (Step 5b).
     filled_fields: Mapped[list[str] | None] = mapped_column(JSONB)
     # {field: {"hubspot": str, "extracted": str}} held for review, never written (Step 5b).
