@@ -100,14 +100,15 @@ export interface ContactLookupResult {
 }
 
 export type ContactSaveStatus =
-  'created' | 'updated' | 'unchanged' | 'needs_review' | 'blocked' | 'failed';
+  'pending' | 'created' | 'updated' | 'unchanged' | 'needs_review' | 'blocked' | 'failed';
 
 export interface ContactSaveResult {
   status: ContactSaveStatus;
   contact_id: string | null;
   record_url: string | null;
   filled_fields: string[];
-  conflicts: Record<string, { hubspot: string; extracted: string }>;
+  /** Only the uploaded value: HubSpot's value isn't sent until the API has authentication. */
+  conflicts: Record<string, { extracted: string }>;
   note_id: string | null;
   reason: string | null;
 }

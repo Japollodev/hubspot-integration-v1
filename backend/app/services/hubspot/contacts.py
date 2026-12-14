@@ -1,3 +1,4 @@
+import logging
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -11,6 +12,8 @@ from app.services.hubspot_files import HubSpotError
 HUBSPOT_CORRELATION_HEADER = "x-hubspot-correlation-id"
 
 CONTACTS_PATH = "/crm/v3/objects/contacts"
+
+logger = logging.getLogger(__name__)
 
 # Our contact fields -> HubSpot contact property names.
 FIELD_TO_PROPERTY: dict[str, str] = {
@@ -116,7 +119,16 @@ class HubSpotContactsClient:
         except httpx.HTTPError as exc:
             raise HubSpotError(f"HubSpot unreachable during update: {type(exc).__name__}") from exc
         _raise_for_write(response, action="update")
-        return _parse_contact(response, fallback_email=properties.get("email") or "")
+        # The PATCH succeeded (2xx). If the body is unexpected, the write still happened:
+        # report success with what we sent, instead of recording a real update as failed.
+        try:
+            return _parse_contact(response, fallback_email=properties.get("email") or "")
+        except HubSpotError:
+            logger.warning(
+                "HubSpot accepted a contact update but its response could not be read",
+                extra={"contact_id": contact_id},
+            )
+            return HubSpotContact(contact_id, properties.get("email") or "", dict(properties))
 
 
 def _raise_for_write(response: httpx.Response, *, action: str) -> None:

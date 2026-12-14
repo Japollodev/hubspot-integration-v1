@@ -16,7 +16,14 @@ class ContactLookupResult(BaseModel):
 
 
 class FieldConflict(BaseModel):
-    hubspot: str
+    """A field that differs from HubSpot and was NOT changed.
+
+    Only the uploaded value is returned. HubSpot's stored value stays in the database (for
+    Step 7's review page) and is not sent to the browser until the API has authentication:
+    otherwise anyone could read a contact's CRM fields by uploading a card with their email.
+    See "After Step 9: authentication" in the build plan.
+    """
+
     extracted: str
 
 

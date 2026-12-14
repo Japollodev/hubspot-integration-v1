@@ -10,6 +10,10 @@ Rules that keep writes safe:
 - The contact is looked up again right before writing. The Step 4 result stored on the
   extraction row can be stale (someone may have created the contact since).
 - A value that differs from HubSpot is never overwritten; it is recorded as a conflict.
+  Known gap (5b review #3): "blank" is decided from the lookup. If someone fills that field
+  between our lookup and our PATCH (milliseconds), the PATCH overwrites it; HubSpot's v3 PATCH
+  has no "only if still blank" option. Accepted for now. If bulk uploads arrive, process
+  uploads for the same email one at a time (e.g. a Postgres advisory lock on the email).
 - Never raises: every outcome is a `SaveOutcome` the caller stores and shows.
 """
 

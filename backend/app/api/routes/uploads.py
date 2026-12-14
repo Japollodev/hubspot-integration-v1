@@ -129,20 +129,22 @@ async def create_upload(
 
     # 4. Step 5: write the contact to HubSpot (clear cases only, test account only).
     #    Recorded, never raised. Runs after the file upload so 5c's note can link the photo.
+    #    Intent first: commit a `pending` row BEFORE calling HubSpot, so a write that happens
+    #    and is then followed by a crash or a failed commit still leaves a trace (Step 8).
+    save = ContactSave(upload_id=upload.id, status=ContactSaveStatus.PENDING)
+    session.add(save)
+    await session.commit()
+
     if fields is None:
         outcome = SaveOutcome(ContactSaveStatus.NEEDS_REVIEW, reason="contact extraction failed")
     else:
         outcome = await save_contact(contacts, fields, verified=account_verified(request))
-    save = ContactSave(
-        upload_id=upload.id,
-        status=outcome.status,
-        hubspot_contact_id=outcome.contact_id,
-        filled_fields=outcome.filled_fields or None,
-        conflicts=outcome.conflicts or None,
-        hubspot_note_id=outcome.note_id,
-        reason=outcome.reason,
-    )
-    session.add(save)
+    save.status = outcome.status
+    save.hubspot_contact_id = outcome.contact_id
+    save.filled_fields = outcome.filled_fields or None
+    save.conflicts = outcome.conflicts or None
+    save.hubspot_note_id = outcome.note_id
+    save.reason = outcome.reason
     await session.commit()
 
     logger.info(
@@ -198,7 +200,8 @@ def _save_result(save: ContactSave | None, *, portal_id: str | None) -> ContactS
         record_url=contact_record_url(portal_id, save.hubspot_contact_id),
         filled_fields=list(save.filled_fields or []),
         conflicts={
-            name: FieldConflict.model_validate(c) for name, c in (save.conflicts or {}).items()
+            name: FieldConflict(extracted=str(c.get("extracted", "")))
+            for name, c in (save.conflicts or {}).items()
         },
         note_id=save.hubspot_note_id,
         reason=save.reason,

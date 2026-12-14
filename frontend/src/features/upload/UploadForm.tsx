@@ -342,6 +342,10 @@ function SaveOutcome({ save }: { save: ContactSaveResult }) {
 function SaveStatus({ save }: { save: ContactSaveResult }) {
   const reason = save.reason ? `: ${save.reason}` : '';
   switch (save.status) {
+    case 'pending':
+      return (
+        <span className="text-amber-800">Save did not finish; check HubSpot before retrying</span>
+      );
     case 'created':
       return <ContactLink save={save} label={`Created contact #${save.contact_id}`} />;
     case 'updated':
@@ -383,7 +387,6 @@ function SaveConflicts({ conflicts }: { conflicts: ContactSaveResult['conflicts'
       <thead>
         <tr className="text-slate-500">
           <th className="pr-3 text-left font-normal">Field</th>
-          <th className="pr-3 text-left font-normal">HubSpot</th>
           <th className="pr-3 text-left font-normal">Upload</th>
         </tr>
       </thead>
@@ -391,7 +394,6 @@ function SaveConflicts({ conflicts }: { conflicts: ContactSaveResult['conflicts'
         {entries.map(([name, c]) => (
           <tr key={name}>
             <td className="pr-3">{fieldLabel(name)}</td>
-            <td className="pr-3">{c.hubspot}</td>
             <td className="pr-3">{c.extracted}</td>
           </tr>
         ))}

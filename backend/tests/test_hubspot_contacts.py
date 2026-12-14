@@ -143,3 +143,14 @@ def test_update_patches_only_given_properties() -> None:
 def test_update_refuses_empty_properties() -> None:
     with pytest.raises(HubSpotError, match="empty"):
         _client_run(lambda _: httpx.Response(200), lambda c: c.update("7", {}))
+
+
+@pytest.mark.parametrize(
+    "response",
+    [httpx.Response(200, text="OK"), httpx.Response(200, json={"unexpected": True})],
+)
+def test_update_with_unreadable_success_body_still_counts(response: httpx.Response) -> None:
+    """5b review #4: a 2xx PATCH changed HubSpot; don't record it as failed."""
+    contact = _client_run(lambda _: response, lambda c: c.update("7", {"phone": "555 0100"}))
+    assert contact.id == "7"
+    assert contact.properties == {"phone": "555 0100"}

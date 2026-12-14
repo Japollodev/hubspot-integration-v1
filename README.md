@@ -63,7 +63,21 @@ to the test account's portal ID to enable links to matching contact records.
 
 `make test-live-hubspot` checks a seeded contact and a fresh email using
 `HUBSPOT_ACCESS_TOKEN`, `HUBSPOT_SEED_EMAIL`, and `HUBSPOT_SEED_CONTACT_ID` from Part A
-of the [Step 4 build plan](build_plans/step-4-hubspot-contact-lookup.md).
+of the [Step 4 build plan](build_plans/step_4/step-4-hubspot-contact-lookup.md).
+
+## Saving contacts to HubSpot (Step 5)
+
+After the lookup, each upload is saved to HubSpot only when it is a clear case and startup
+confirmed the token belongs to the test account (`HUBSPOT_PORTAL_ID`). No match creates a
+contact; a match fills fields that are blank in HubSpot, and values that differ are held as
+conflicts and never overwritten. The outcome is returned as `save`.
+
+- A `contact_saves` row is committed as `pending` before any HubSpot call, then updated with
+  the outcome. A row left `pending` means the request stopped mid-save (Step 8 handles it).
+- Conflicts return only the uploaded value. HubSpot's stored value is kept in the database
+  but not sent to the browser until the API has authentication (see the build plan).
+- Known gap: if someone fills a field between our lookup and our update (milliseconds), the
+  update can overwrite it. HubSpot has no "only if still blank" update.
 
 ## Layout
 ```

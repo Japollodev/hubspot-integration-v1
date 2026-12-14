@@ -29,6 +29,9 @@ class ContactLookupStatus(StrEnum):
 
 
 class ContactSaveStatus(StrEnum):
+    # Recorded BEFORE any HubSpot call. A row still `pending` later means the request died
+    # mid-save, so HubSpot may or may not have been written (Step 8 checks and retries).
+    PENDING = "pending"
     CREATED = "created"  # no match: a new contact was created
     UPDATED = "updated"  # match: blank fields were filled (Step 5b)
     UNCHANGED = "unchanged"  # match: nothing to write

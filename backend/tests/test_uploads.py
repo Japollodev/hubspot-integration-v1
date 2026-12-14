@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -492,14 +493,19 @@ def test_upload_match_holds_conflicts(db_client: TestClient, clean_db: str) -> N
 
     save = body["save"]
     assert save["status"] == "unchanged"
+    # Only the uploaded value goes to the browser (no auth yet: 5b review #1).
     assert save["conflicts"] == {
-        "phone": {"hubspot": "+1 555 9999", "extracted": SAMPLE_VALUES["phone"]},
-        "job_title": {"hubspot": "CTO", "extracted": SAMPLE_VALUES["job_title"]},
+        "phone": {"extracted": SAMPLE_VALUES["phone"]},
+        "job_title": {"extracted": SAMPLE_VALUES["job_title"]},
     }
     assert "not changed: job title, phone" in save["reason"]
     assert all(r.method == "GET" for r in seen)  # conflicts are never written
     row = fetch_save(clean_db, body["id"])
-    assert set(json.loads(row["conflicts"])) == {"phone", "job_title"}
+    # HubSpot's values stay in the database for Step 7's review page.
+    assert json.loads(row["conflicts"])["job_title"] == {
+        "hubspot": "CTO",
+        "extracted": SAMPLE_VALUES["job_title"],
+    }
     assert db_client.get(f"/api/uploads/{body['id']}").json()["save"] == save
 
 
@@ -516,3 +522,37 @@ def test_unreadable_email_needs_review_and_writes_nothing(
     assert body["save"]["status"] == "needs_review"
     assert body["save"]["reason"].startswith("email missing or invalid")
     assert seen == []
+
+
+def test_pending_row_is_committed_before_hubspot_is_written(
+    db_client: TestClient, clean_db: str
+) -> None:
+    """5b review #2: the intent row must exist before the HubSpot write, not after."""
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    statuses_during_create: list[list[str]] = []
+
+    def read_statuses() -> list[str]:
+        async def q() -> list[str]:
+            conn = await asyncpg.connect(asyncpg_dsn(clean_db))
+            try:
+                return [r["status"] for r in await conn.fetch("SELECT status FROM contact_saves")]
+            finally:
+                await conn.close()
+
+        # The handler runs inside the app's event loop, so query from another thread.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, q()).result()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            statuses_during_create.append(read_statuses())
+            return httpx.Response(201, json={"id": "77", "properties": {"email": "x"}})
+        return hubspot_contact_not_found()
+
+    use_extractor(db_client, CLEAR_CARD)
+    use_contacts(db_client, handler, [])
+    body = post_file(db_client, JPEG).json()
+
+    assert statuses_during_create == [["pending"]]
+    assert body["save"]["status"] == "created"
+    assert fetch_save(clean_db, body["id"])["status"] == "created"

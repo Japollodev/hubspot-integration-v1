@@ -190,13 +190,27 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     ).toBeInTheDocument();
   });
 
+  it('warns when a save did not finish', async () => {
+    const save = { ...result.save!, status: 'pending' as const, contact_id: null };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(
+      await screen.findByText('Save did not finish; check HubSpot before retrying'),
+    ).toBeInTheDocument();
+  });
+
   it('lists conflicts as not changed', async () => {
     const save = {
       ...result.save!,
       status: 'unchanged' as const,
       contact_id: '42',
       reason: 'differs from HubSpot, not changed: job title',
-      conflicts: { job_title: { hubspot: 'CTO', extracted: 'Head of Engineering' } },
+      conflicts: { job_title: { extracted: 'Head of Engineering' } },
     };
     mockApi({
       '/api/openai/status': noServerKey,
@@ -209,8 +223,8 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     const table = screen.getByRole('table', { name: 'Conflicts' });
     expect(table).toHaveTextContent('1 field differs from HubSpot (not changed)');
     expect(table).toHaveTextContent('job title');
-    expect(table).toHaveTextContent('CTO');
     expect(table).toHaveTextContent('Head of Engineering');
+    expect(screen.queryByRole('columnheader', { name: 'HubSpot' })).not.toBeInTheDocument();
   });
 
   it('opens the created contact in a new tab', async () => {
