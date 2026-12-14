@@ -14,7 +14,7 @@ from app.services.extraction import ExtractedContact, get_contact_extractor
 from app.services.hubspot.contacts import HubSpotContactsClient, get_hubspot_contacts
 from app.services.hubspot_files import HubSpotFilesClient, get_hubspot_files
 from app.services.uploads import ValidatedImage, detect_image_type, sanitize_filename
-from tests.conftest import ClientFactory, asyncpg_dsn
+from tests.conftest import ClientFactory, asyncpg_dsn, hubspot_contact_not_found
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -296,14 +296,7 @@ def test_upload_persists_crm_lookup(
     use_contacts(
         db_client,
         lambda _: (
-            httpx.Response(
-                404,
-                json={
-                    "status": "error",
-                    "category": "OBJECT_NOT_FOUND",
-                    "message": "Object not found.",
-                },
-            )
+            hubspot_contact_not_found()
             if hubspot_code == 404
             else httpx.Response(
                 hubspot_code, json={"id": "42", "properties": {"email": SAMPLE_VALUES["email"]}}

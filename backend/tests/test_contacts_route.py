@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from tests.conftest import ClientFactory
+from tests.conftest import ClientFactory, hubspot_contact_not_found
 
 
 @pytest.mark.parametrize(
@@ -32,14 +32,7 @@ def test_lookup_route(
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         if code == 404:
-            return httpx.Response(
-                404,
-                json={
-                    "status": "error",
-                    "category": "OBJECT_NOT_FOUND",
-                    "message": "Object not found.",
-                },
-            )
+            return hubspot_contact_not_found()
         return httpx.Response(code, json={"id": "42", "properties": {"email": "ada@example.com"}})
 
     app = client.app

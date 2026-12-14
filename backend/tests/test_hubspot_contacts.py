@@ -5,8 +5,7 @@ import pytest
 
 from app.services.hubspot.contacts import HubSpotContact, HubSpotContactsClient
 from app.services.hubspot_files import HubSpotError
-
-NOT_FOUND = {"status": "error", "category": "OBJECT_NOT_FOUND", "message": "Object not found."}
+from tests.conftest import HUBSPOT_NOT_FOUND_HTML, hubspot_contact_not_found
 
 
 @pytest.mark.parametrize(
@@ -33,7 +32,7 @@ def test_find_by_email(status: int | None, error: str | None) -> None:
         if status is None:
             raise httpx.ConnectError("offline", request=request)
         if status == 404:
-            return httpx.Response(404, json=NOT_FOUND)
+            return hubspot_contact_not_found()
         return httpx.Response(status, json={"id": "42", "properties": {"email": email}})
 
     async def run() -> HubSpotContact | None:
@@ -56,9 +55,11 @@ def test_find_by_email(status: int | None, error: str | None) -> None:
     [
         httpx.Response(404, text="Not Found"),
         httpx.Response(404, json={"message": "no route"}),
+        # Same body as HubSpot's real "no such contact", but not from HubSpot.
+        httpx.Response(404, text=HUBSPOT_NOT_FOUND_HTML),
     ],
 )
-def test_404_without_object_not_found_is_an_error(response: httpx.Response) -> None:
+def test_404_without_hubspot_correlation_id_is_an_error(response: httpx.Response) -> None:
     """A routing/proxy 404 must not look like "no match" (Step 5 would create duplicates)."""
 
     async def run() -> HubSpotContact | None:
@@ -67,7 +68,7 @@ def test_404_without_object_not_found_is_an_error(response: httpx.Response) -> N
         ) as http:
             return await HubSpotContactsClient(http, token="t").find_by_email("a@example.com")  # noqa: S106
 
-    with pytest.raises(HubSpotError, match="OBJECT_NOT_FOUND"):
+    with pytest.raises(HubSpotError, match="x-hubspot-correlation-id"):
         asyncio.run(run())
 
 
@@ -76,7 +77,7 @@ def test_lookup_uses_its_own_timeout() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(404, json=NOT_FOUND)
+        return hubspot_contact_not_found()
 
     async def run() -> None:
         async with httpx.AsyncClient(
