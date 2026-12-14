@@ -4,6 +4,8 @@
 
 Use one synthetic business-card photo as the main test fixture. Finish each step’s verification before starting the next. Use the HubSpot test account for all CRM operations.
 
+> **Note: authentication is deferred, not forgotten.** From Step 5 on, `POST /api/uploads` creates and updates HubSpot contacts, and nothing checks who is calling. That's acceptable while the app only runs on `localhost`. It must be added before the app is deployed or shared by link: see [After Step 9: authentication](#after-step-9-authentication-before-any-shared-demo-or-deployment).
+
 | Step                                | Build                                                                                                                                              | Done when                                                                                                               |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | 1. Upload a photo                   | Serve a plain react typescript page from FastAPI. Send a photo to a Python endpoint and display the response.                                      | The browser shows the uploaded filename and size.                                                                       |
@@ -19,3 +21,23 @@ Use one synthetic business-card photo as the main test fixture. Finish each step
 ### First session
 
 Build `GET /` for the upload page and `POST /uploads` for the file. Submit one local photo and verify its filename and size appear in the browser.
+
+## After Step 9: authentication (before any shared demo or deployment)
+
+**Decision (Dec 14, 2026):** build authentication after the nine steps, not during them. It doesn't change how any step works. Until then the app runs only on `localhost`, where nobody else can reach it.
+
+**Why it's needed:** the API has no login. Anyone who can reach a deployed copy could:
+- create junk contacts in HubSpot with the server's token (Step 5a);
+- read a real contact's stored phone, name, job title and website, because conflicts return HubSpot's current value next to the card's value (Step 5b);
+- fill blank fields on any existing contact (Step 5b).
+
+**Build:**
+1. Require authentication on every `/api/*` endpoint except `/api/health`. A shared access key or password is the minimum; a real user login is better.
+2. Record who made each HubSpot write (a `user` column on `contact_saves`).
+3. Rate-limit the write endpoints (`POST /api/uploads`, and Step 7's review save).
+4. Only then return HubSpot's stored values (conflicts) to the browser.
+5. Keep `HUBSPOT_PORTAL_ID` pointed at the test account until a deliberate switch to production.
+
+**Done when:** an unauthenticated request to `POST /api/uploads` or `GET /api/uploads/{id}` returns `401` and makes no HubSpot call, and a signed-in request works as before.
+
+**For a demo before this step exists:** show it from your own machine (screen share is fine). If it has to be reachable by someone else, put a shared password or an IP allowlist in front of it, keep it on the test account, and say that full authentication is planned as the next step.
