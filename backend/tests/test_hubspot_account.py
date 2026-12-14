@@ -6,12 +6,16 @@ import pytest
 from pydantic import SecretStr
 
 from app.core.config import Settings
+from app.core.errors import AppError
 from app.services.hubspot.account import (
     WrongHubSpotAccountError,
+    account_verified,
     fetch_portal_id,
+    require_verified_account,
     verify_hubspot_account,
 )
 from app.services.hubspot_files import HubSpotError
+from tests.conftest import ClientFactory
 
 
 def run_verify(settings: Settings, response: httpx.Response | None) -> tuple[bool, int]:
@@ -79,3 +83,18 @@ def test_fetch_portal_id_raises_on_error() -> None:
 
     with pytest.raises(HubSpotError, match="403"):
         asyncio.run(run())
+
+
+def test_account_verified_and_write_gate(make_client: ClientFactory) -> None:
+    client = make_client()
+    request = type("R", (), {"app": client.app})()
+    client.app.state.hubspot_account_verified = False  # type: ignore[attr-defined]
+    assert account_verified(request) is False
+    with pytest.raises(AppError) as excinfo:
+        require_verified_account(request)
+    assert excinfo.value.status_code == 503
+    assert excinfo.value.code == "hubspot_unverified"
+
+    client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    assert account_verified(request) is True
+    require_verified_account(request)

@@ -335,3 +335,81 @@ def test_legacy_upload_has_no_crm_result(db_client: TestClient, clean_db: str) -
 
     asyncio.run(clear_lookup())
     assert db_client.get(f"/api/uploads/{body['id']}").json()["crm"] is None
+
+
+def fetch_save(database_url: str, upload_id: str) -> dict[str, Any]:
+    return _fetch_row(
+        database_url, "SELECT * FROM contact_saves WHERE upload_id = $1::uuid", upload_id
+    )
+
+
+def test_save_is_blocked_until_test_account_confirmed(db_client: TestClient, clean_db: str) -> None:
+    """Tests run with environment=test, so startup never confirms the account."""
+    seen: list[httpx.Request] = []
+    use_contacts(db_client, lambda _: hubspot_contact_not_found(), seen)
+
+    body = post_file(db_client, JPEG).json()
+
+    assert body["save"]["status"] == "blocked"
+    assert "HUBSPOT_PORTAL_ID" in body["save"]["reason"]
+    assert [r.method for r in seen] == ["GET"]  # the Step 4 lookup only, no write
+    assert fetch_save(clean_db, body["id"])["status"] == "blocked"
+
+
+def test_upload_creates_contact_when_no_match(db_client: TestClient, clean_db: str) -> None:
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return hubspot_contact_not_found()
+        return httpx.Response(201, json={"id": "77", "properties": {"email": "x"}})
+
+    use_contacts(db_client, handler, seen)
+    body = post_file(db_client, JPEG).json()
+
+    assert body["save"]["status"] == "created"
+    assert body["save"]["contact_id"] == "77"
+    # Step 4 lookup, fresh lookup before the write, then the create.
+    assert [r.method for r in seen] == ["GET", "GET", "POST"]
+    row = fetch_save(clean_db, body["id"])
+    assert (row["status"], row["hubspot_contact_id"]) == ("created", "77")
+    assert db_client.get(f"/api/uploads/{body['id']}").json()["save"] == body["save"]
+
+
+def test_upload_match_is_not_written(db_client: TestClient, clean_db: str) -> None:
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    seen: list[httpx.Request] = []
+    use_contacts(
+        db_client,
+        lambda _: httpx.Response(200, json={"id": "42", "properties": {"email": "x"}}),
+        seen,
+    )
+
+    body = post_file(db_client, JPEG).json()
+
+    assert body["save"]["status"] == "unchanged"
+    assert body["save"]["contact_id"] == "42"
+    assert all(r.method == "GET" for r in seen)
+
+
+def test_unreadable_email_needs_review_and_writes_nothing(
+    db_client: TestClient, clean_db: str
+) -> None:
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+
+    class NoEmail:
+        name = "fake"
+
+        async def extract(self, image: ValidatedImage) -> ExtractedContact:
+            return ExtractedContact(first_name="Grace", email=None)
+
+    db_client.app.dependency_overrides[get_contact_extractor] = NoEmail  # type: ignore[attr-defined]
+    seen: list[httpx.Request] = []
+    use_contacts(db_client, lambda _: httpx.Response(500), seen)
+
+    body = post_file(db_client, JPEG).json()
+
+    assert body["save"]["status"] == "needs_review"
+    assert body["save"]["reason"] == "email missing or invalid"
+    assert seen == []

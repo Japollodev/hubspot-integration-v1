@@ -97,6 +97,19 @@ export interface ContactLookupResult {
   reason: string | null;
 }
 
+export type ContactSaveStatus =
+  'created' | 'updated' | 'unchanged' | 'needs_review' | 'blocked' | 'failed';
+
+export interface ContactSaveResult {
+  status: ContactSaveStatus;
+  contact_id: string | null;
+  record_url: string | null;
+  filled_fields: string[];
+  conflicts: Record<string, { hubspot: string; extracted: string }>;
+  note_id: string | null;
+  reason: string | null;
+}
+
 export interface UploadResponse {
   id: string;
   filename: string;
@@ -110,6 +123,7 @@ export interface UploadResponse {
     error: string | null;
   };
   crm: ContactLookupResult | null;
+  save: ContactSaveResult | null;
   contact: ContactFields | null;
 }
 

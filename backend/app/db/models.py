@@ -28,6 +28,15 @@ class ContactLookupStatus(StrEnum):
     FAILED = "failed"
 
 
+class ContactSaveStatus(StrEnum):
+    CREATED = "created"  # no match: a new contact was created
+    UPDATED = "updated"  # match: blank fields were filled (Step 5b)
+    UNCHANGED = "unchanged"  # match: nothing to write
+    NEEDS_REVIEW = "needs_review"  # not a clear case: nothing written, a person must confirm
+    BLOCKED = "blocked"  # writes disabled (no token / test account not confirmed)
+    FAILED = "failed"  # HubSpot error; the outcome of a create may be unknown (Step 8)
+
+
 class ExtractionStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
@@ -108,6 +117,40 @@ class ContactExtraction(Base):
     evidence: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     error_code: Mapped[str | None] = mapped_column(String(64))
     error: Mapped[str | None] = mapped_column(Text)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ContactSave(Base):
+    """What Step 5 did in HubSpot for one upload. One row per upload."""
+
+    __tablename__ = "contact_saves"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    upload_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("uploads.id", ondelete="CASCADE"), unique=True
+    )
+    status: Mapped[ContactSaveStatus] = mapped_column(
+        Enum(
+            ContactSaveStatus,
+            name="contact_save_status",
+            native_enum=False,
+            length=16,
+            values_callable=lambda e: [m.value for m in e],
+        )
+    )
+    hubspot_contact_id: Mapped[str | None] = mapped_column(String(64))
+    # Field names written to an existing contact (Step 5b).
+    filled_fields: Mapped[list[str] | None] = mapped_column(JSONB)
+    # {field: {"hubspot": str, "extracted": str}} held for review, never written (Step 5b).
+    conflicts: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Timeline note added with this save (Step 5c).
+    hubspot_note_id: Mapped[str | None] = mapped_column(String(64))
+    # Why it was held, blocked or failed. Safe to show; never contains secrets.
+    reason: Mapped[str | None] = mapped_column(Text)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

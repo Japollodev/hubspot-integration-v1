@@ -24,6 +24,15 @@ const result: UploadResponse = {
     record_url: recordUrl,
     reason: null,
   },
+  save: {
+    status: 'unchanged',
+    contact_id: '42',
+    record_url: recordUrl,
+    filled_fields: [],
+    conflicts: {},
+    note_id: null,
+    reason: null,
+  },
   contact: {
     extractor: 'sample',
     status: 'succeeded',
@@ -133,6 +142,46 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     selectAndUpload();
 
     expect(await screen.findByText(label)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['created', '77', null, 'Created contact #77'],
+    ['unchanged', '42', null, 'Already in HubSpot (#42)'],
+    ['needs_review', null, 'email missing or invalid', 'Needs review: email missing or invalid'],
+    ['blocked', null, 'no HubSpot token', 'Not saved: no HubSpot token'],
+    ['failed', null, 'HubSpot returned 500', 'Save failed: HubSpot returned 500'],
+  ] as const)('shows the save outcome for %s', async (status, contactId, reason, label) => {
+    const save = {
+      status,
+      reason,
+      contact_id: contactId,
+      record_url: null,
+      filled_fields: [],
+      conflicts: {},
+      note_id: null,
+    };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(await screen.findByText(label)).toBeInTheDocument();
+  });
+
+  it('opens the created contact in a new tab', async () => {
+    const save = { ...result.save!, status: 'created' as const, contact_id: '77' };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    const link = await screen.findByRole('link', { name: 'Created contact #77' });
+    expect(link).toHaveAttribute('href', recordUrl);
+    expect(link).toHaveAttribute('target', '_blank');
   });
 
   it('shows the sample contact fields after upload', async () => {

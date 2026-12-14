@@ -13,12 +13,14 @@ from app.core.errors import AppError
 from app.db.models import (
     ContactExtraction,
     ContactLookupStatus,
+    ContactSave,
+    ContactSaveStatus,
     ExtractionStatus,
     HubSpotStatus,
     Upload,
 )
 from app.db.session import get_session
-from app.schemas.contacts import ContactLookupResult
+from app.schemas.contacts import ContactLookupResult, ContactSaveResult, FieldConflict
 from app.schemas.uploads import (
     ContactFields,
     FieldEvidenceOut,
@@ -27,13 +29,16 @@ from app.schemas.uploads import (
 )
 from app.services.extraction import (
     ContactExtractor,
+    ExtractedContact,
     ExtractionError,
     OpenAIKeyError,
     get_contact_extractor,
 )
+from app.services.hubspot.account import account_verified
 from app.services.hubspot.contacts import HubSpotContactsClient, get_hubspot_contacts
 from app.services.hubspot.email import normalize_email
 from app.services.hubspot.lookup import contact_record_url, lookup_contact
+from app.services.hubspot.save import SaveOutcome, save_contact
 from app.services.hubspot_files import HubSpotError, HubSpotFilesClient, get_hubspot_files
 from app.services.uploads import read_and_validate
 
@@ -70,6 +75,7 @@ async def create_upload(
     #    Failures are recorded on the row, not raised -- except an invalid key (raised below,
     #    after the row is saved) because only the user can fix it.
     key_error: OpenAIKeyError | None = None
+    fields: ExtractedContact | None = None
     try:
         fields = await extractor.extract(image)
     except (ExtractionError, OpenAIKeyError) as exc:
@@ -120,6 +126,23 @@ async def create_upload(
             upload.hubspot_status = HubSpotStatus.UPLOADED
             upload.hubspot_file_id = hs_file.id
             upload.hubspot_url = hs_file.url
+
+    # 4. Step 5: write the contact to HubSpot (clear cases only, test account only).
+    #    Recorded, never raised. Runs after the file upload so 5c's note can link the photo.
+    if fields is None:
+        outcome = SaveOutcome(ContactSaveStatus.NEEDS_REVIEW, reason="contact extraction failed")
+    else:
+        outcome = await save_contact(contacts, fields, verified=account_verified(request))
+    save = ContactSave(
+        upload_id=upload.id,
+        status=outcome.status,
+        hubspot_contact_id=outcome.contact_id,
+        filled_fields=outcome.filled_fields or None,
+        conflicts=outcome.conflicts or None,
+        hubspot_note_id=outcome.note_id,
+        reason=outcome.reason,
+    )
+    session.add(save)
     await session.commit()
 
     logger.info(
@@ -131,6 +154,7 @@ async def create_upload(
             "extractor": extraction.extractor,
             "extraction_status": extraction.status.value,
             "lookup_status": lookup.status.value,
+            "save_status": save.status.value,
         },
     )
     if key_error is not None:
@@ -140,7 +164,7 @@ async def create_upload(
             status_code=401,
             details={"upload_id": str(upload.id)},
         )
-    return _to_response(upload, extraction, portal_id=settings.hubspot_portal_id)
+    return _to_response(upload, extraction, save, portal_id=settings.hubspot_portal_id)
 
 
 @router.get("/uploads/{upload_id}")
@@ -151,21 +175,40 @@ async def get_upload(
 ) -> UploadResponse:
     """Read an upload and its extracted contact back from Postgres (never loads the photo bytes)."""
     stmt = (
-        select(Upload, ContactExtraction)
+        select(Upload, ContactExtraction, ContactSave)
         .outerjoin(ContactExtraction, ContactExtraction.upload_id == Upload.id)
+        .outerjoin(ContactSave, ContactSave.upload_id == Upload.id)
         .where(Upload.id == upload_id)
         .options(defer(Upload.data))
     )
     row = (await session.execute(stmt)).first()
     if row is None:
         raise AppError("Upload not found.", code="upload_not_found", status_code=404)
-    upload, extraction = row
+    upload, extraction, save = row
     settings: Settings = request.app.state.settings
-    return _to_response(upload, extraction, portal_id=settings.hubspot_portal_id)
+    return _to_response(upload, extraction, save, portal_id=settings.hubspot_portal_id)
+
+
+def _save_result(save: ContactSave | None, *, portal_id: str | None) -> ContactSaveResult | None:
+    if save is None:
+        return None
+    return ContactSaveResult(
+        status=save.status,
+        contact_id=save.hubspot_contact_id,
+        record_url=contact_record_url(portal_id, save.hubspot_contact_id),
+        filled_fields=list(save.filled_fields or []),
+        conflicts={name: FieldConflict(**c) for name, c in (save.conflicts or {}).items()},
+        note_id=save.hubspot_note_id,
+        reason=save.reason,
+    )
 
 
 def _to_response(
-    upload: Upload, extraction: ContactExtraction | None, *, portal_id: str | None
+    upload: Upload,
+    extraction: ContactExtraction | None,
+    save: ContactSave | None,
+    *,
+    portal_id: str | None,
 ) -> UploadResponse:
     crm = None
     if extraction is not None and extraction.hubspot_lookup_status is not None:
@@ -194,6 +237,7 @@ def _to_response(
             error=upload.hubspot_error,
         ),
         crm=crm,
+        save=_save_result(save, portal_id=portal_id),
         contact=(
             ContactFields(
                 extractor=extraction.extractor,

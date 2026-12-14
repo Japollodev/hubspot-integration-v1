@@ -1,4 +1,7 @@
 import asyncio
+import json
+from collections.abc import Callable
+from typing import Any
 
 import httpx
 import pytest
@@ -88,3 +91,55 @@ def test_lookup_uses_its_own_timeout() -> None:
 
     asyncio.run(run())
     assert seen[0].extensions["timeout"]["read"] == 5
+
+
+def _client_run(
+    handler: Callable[[httpx.Request], httpx.Response], coro: Callable[..., Any]
+) -> Any:
+    async def run() -> Any:
+        async with httpx.AsyncClient(
+            base_url="https://api.hubapi.test", transport=httpx.MockTransport(handler)
+        ) as http:
+            return await coro(HubSpotContactsClient(http, token="t"))  # noqa: S106
+
+    return asyncio.run(run())
+
+
+def test_create_posts_properties_and_reports_created() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={"id": "7", "properties": {"email": "a@example.com"}})
+
+    contact, created = _client_run(
+        handler, lambda c: c.create({"email": "a@example.com", "firstname": "A"})
+    )
+    assert (contact.id, created) == ("7", True)
+    assert seen[0].method == "POST"
+    assert seen[0].url.path == "/crm/v3/objects/contacts"
+    assert seen[0].headers["Authorization"] == "Bearer t"
+
+
+def test_create_refuses_without_email() -> None:
+    with pytest.raises(HubSpotError, match="without an email"):
+        _client_run(lambda _: httpx.Response(201), lambda c: c.create({"firstname": "A"}))
+
+
+def test_update_patches_only_given_properties() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"id": "7", "properties": {"phone": "555"}})
+
+    contact = _client_run(handler, lambda c: c.update("7", {"phone": "555"}))
+    assert contact.id == "7"
+    assert seen[0].method == "PATCH"
+    assert seen[0].url.path == "/crm/v3/objects/contacts/7"
+    assert json.loads(seen[0].content) == {"properties": {"phone": "555"}}
+
+
+def test_update_refuses_empty_properties() -> None:
+    with pytest.raises(HubSpotError, match="empty"):
+        _client_run(lambda _: httpx.Response(200), lambda c: c.update("7", {}))

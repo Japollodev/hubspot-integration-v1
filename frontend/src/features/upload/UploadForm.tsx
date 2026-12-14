@@ -5,6 +5,7 @@ import {
   OPENAI_KEY_ERRORS,
   uploadPhoto,
   type ContactLookupResult,
+  type ContactSaveResult,
   type HubSpotStatus,
   type UploadResponse,
 } from '../../lib/api';
@@ -273,6 +274,14 @@ function UploadResult({ result }: { result: UploadResponse }) {
             </dd>
           </>
         )}
+        {result.save && (
+          <>
+            <dt className="text-slate-500">HubSpot save</dt>
+            <dd>
+              <SaveOutcome save={result.save} />
+            </dd>
+          </>
+        )}
       </dl>
       {result.contact && <ContactCard contact={result.contact} />}
     </div>
@@ -301,5 +310,43 @@ function CrmMatch({ crm }: { crm: ContactLookupResult }) {
           {crm.reason ? `Lookup failed: ${crm.reason}` : 'Lookup failed'}
         </span>
       );
+  }
+}
+
+function ContactLink({ save, label }: { save: ContactSaveResult; label: string }) {
+  return save.record_url ? (
+    <a
+      className="text-blue-700 underline"
+      href={save.record_url}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {label}
+    </a>
+  ) : (
+    <>{label}</>
+  );
+}
+
+function SaveOutcome({ save }: { save: ContactSaveResult }) {
+  const reason = save.reason ? `: ${save.reason}` : '';
+  switch (save.status) {
+    case 'created':
+      return <ContactLink save={save} label={`Created contact #${save.contact_id}`} />;
+    case 'updated':
+      return (
+        <ContactLink
+          save={save}
+          label={`Updated contact #${save.contact_id}: filled ${save.filled_fields.join(', ')}`}
+        />
+      );
+    case 'unchanged':
+      return <ContactLink save={save} label={`Already in HubSpot (#${save.contact_id})`} />;
+    case 'needs_review':
+      return <span className="text-amber-800">{`Needs review${reason}`}</span>;
+    case 'blocked':
+      return <span className="text-slate-700">{`Not saved${reason}`}</span>;
+    case 'failed':
+      return <span className="text-amber-800">{`Save failed${reason}`}</span>;
   }
 }
