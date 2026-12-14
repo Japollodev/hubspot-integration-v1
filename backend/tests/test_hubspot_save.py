@@ -195,3 +195,17 @@ def test_transport_error_during_create_is_failed() -> None:
     outcome, _ = run_save(handler)
     assert outcome.status == ContactSaveStatus.FAILED
     assert "ReadTimeout" in (outcome.reason or "")
+
+
+def test_unclear_website_is_left_blank_not_held_for_review() -> None:
+    contact = ExtractedContact(
+        email="ada@example.com",
+        website=None,
+        evidence={"website": FieldEvidence("partial", "www.exa?ple.com")},
+    )
+    assert review_reasons(contact) == []
+
+
+def test_website_is_written_when_present() -> None:
+    contact = ExtractedContact(email="ada@example.com", website="www.example.com")
+    assert contact_properties(contact)["website"] == "www.example.com"

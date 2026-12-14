@@ -30,7 +30,7 @@ def test_find_by_email(status: int | None, error: str | None) -> None:
         assert request.method == "GET"
         assert request.url.raw_path.split(b"?")[0].endswith(b"/contacts/ada%2Bcard%40example.com")
         assert request.url.params["idProperty"] == "email"
-        assert request.url.params["properties"] == "email,firstname,lastname,phone,jobtitle"
+        assert request.url.params["properties"] == "firstname,lastname,email,phone,jobtitle,website"
         assert request.headers["Authorization"] == "Bearer test-token"
         if status is None:
             raise httpx.ConnectError("offline", request=request)

@@ -18,6 +18,8 @@ A note always adds a new timeline entry and never overwrites a field, so it does
 
 This is the first step that **writes** to HubSpot. Every write must go to the test account.
 
+**Also added: website (optional).** Contacts now carry a `website` field next to first name, last name, email, phone and job title. It is extracted, stored, shown on the page and written to HubSpot's `website` property, but never required: a missing website doesn't block anything, and an unclear one is left blank instead of holding the contact for review.
+
 ---
 
 ## Where things stand (`joel-step-five-save-contact`, from `main` @ `8ea5f95`)
@@ -111,7 +113,7 @@ For each field we extracted (non-blank):
 | same after normalizing | nothing                                                 |
 | different              | **conflict**: not written, stored in `conflicts`        |
 
-Normalizing for comparison only (never for what's written): trim + casefold for names and job title; digits-only for phone (so `+1 (555) 010-2000` = `15550102000`). Email is the match key, so it's never a conflict.
+Normalizing for comparison only (never for what's written): trim + casefold for names and job title; digits-only for phone (so `+1 (555) 010-2000` = `15550102000`). Email is the match key, so it's never a conflict. Website: casefold and ignore `http(s)://`, a leading `www.` and a trailing `/` (so `https://www.example.com/` = `example.com`).
 
 Result status: some fills → `updated`; nothing to do → `unchanged`; any conflict → still apply the safe fills, and record the conflicts. The page shows them for review.
 

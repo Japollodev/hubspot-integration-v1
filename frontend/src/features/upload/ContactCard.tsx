@@ -73,6 +73,8 @@ export function ContactCard({ contact }: { contact: ContactFields }) {
         <Value value={contact.phone} evidence={evidenceFor('phone')} />
         <dt className="text-slate-500">Job title</dt>
         <Value value={contact.job_title} evidence={evidenceFor('job_title')} />
+        <dt className="text-slate-500">Website</dt>
+        <Value value={contact.website} evidence={evidenceFor('website')} />
       </dl>
     </div>
   );

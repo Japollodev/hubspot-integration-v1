@@ -45,6 +45,7 @@ const result: UploadResponse = {
     email: 'ada.lovelace@example.com',
     phone: '+1 555 0100',
     job_title: 'Head of Engineering',
+    website: 'www.example.com',
   },
 };
 
@@ -194,6 +195,7 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     expect(contact).toHaveTextContent('ada.lovelace@example.com');
     expect(contact).toHaveTextContent('+1 555 0100');
     expect(contact).toHaveTextContent('Head of Engineering');
+    expect(contact).toHaveTextContent('www.example.com');
     expect(contact).toHaveTextContent('Sample data');
   });
 
@@ -245,6 +247,7 @@ describe('UploadForm (with a saved OpenAI key)', () => {
             email: null,
             phone: null,
             job_title: null,
+            website: null,
           },
         },
       },

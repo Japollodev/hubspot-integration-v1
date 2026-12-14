@@ -32,6 +32,8 @@ from app.services.uploads import ValidatedImage
 # Deliberately loose: a shape check that catches misreads ("ada@exarnple"), not real validation
 # (that is Step 4). local@domain.tld, no spaces, TLD of 2+ letters.
 EMAIL_SHAPE = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
+# Same idea for websites: optional scheme, dotted host with a 2+ letter TLD, optional path.
+WEBSITE_SHAPE = re.compile(r"^(https?://)?([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(:\d+)?(/\S*)?$")
 
 SYSTEM_PROMPT = """\
 You read business cards. Transcribe contact details exactly as printed on the card in the image.
@@ -51,6 +53,8 @@ a name and a website, do not add a country code, do not fix spelling.
 - first_name / last_name: split the printed person's name into given name(s) and family name.
 - job_title: the person's role or title, not the company name.
 - phone: the primary phone number exactly as printed, including any + and spacing.
+- website: the website exactly as printed (e.g. "www.example.com"); "absent" if none is \
+printed. Never derive it from the email address.
 """
 
 USER_PROMPT = "Extract the contact details from this business card."
@@ -73,6 +77,7 @@ class CardExtraction(BaseModel):
     email: CardField
     phone: CardField
     job_title: CardField
+    website: CardField
 
 
 def _clean(text: str | None) -> str | None:
@@ -103,6 +108,9 @@ def apply_blank_rules(raw: CardExtraction, *, model: str | None = None) -> Extra
         elif name == "email" and not EMAIL_SHAPE.match(value):
             value = None
             legibility, note = "partial", "not a valid email shape"
+        elif name == "website" and not WEBSITE_SHAPE.match(value):
+            value = None
+            legibility, note = "partial", "not a valid website shape"
 
         values[name] = value
         evidence[name] = FieldEvidence(legibility=legibility, source_text=source_text, note=note)

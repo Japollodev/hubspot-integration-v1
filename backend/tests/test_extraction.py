@@ -55,6 +55,7 @@ def card(**overrides: dict[str, Any]) -> dict[str, Any]:
         "email": card_field("ada.lovelace@example.com"),
         "phone": card_field("+1 555 0100"),
         "job_title": card_field("Head of Engineering"),
+        "website": card_field("www.example.com"),
     }
     return {**base, **overrides}
 
@@ -181,6 +182,7 @@ def test_clear_fields_are_kept_with_evidence() -> None:
         "email": "ada.lovelace@example.com",
         "phone": "+1 555 0100",
         "job_title": "Head of Engineering",
+        "website": "www.example.com",
     }
     assert result.model == "m"
     assert result.evidence["email"].legibility == "clear"
@@ -705,3 +707,26 @@ def test_verify_openrouter_unreachable_is_502(
     openai_mock(down)
     res = make_client().post("/api/openrouter/verify", headers={"X-OpenRouter-Key": OPENROUTER_KEY})
     assert res.status_code == 502
+
+
+@pytest.mark.parametrize(
+    ("printed", "kept"),
+    [
+        ("www.example.com", "www.example.com"),
+        ("https://example.co.uk/team", "https://example.co.uk/team"),
+        ("example", None),
+        ("www.exa mple.com", None),
+    ],
+)
+def test_website_shape_check(printed: str, kept: str | None) -> None:
+    result = apply_blank_rules(CardExtraction.model_validate(card(website=card_field(printed))))
+    assert result.website == kept
+    if kept is None:
+        assert result.evidence["website"].legibility == "partial"
+
+
+def test_absent_website_stays_blank() -> None:
+    raw = card(website=card_field(None, legibility="absent", source_text=None))
+    result = apply_blank_rules(CardExtraction.model_validate(raw))
+    assert result.website is None
+    assert result.evidence["website"].legibility == "absent"

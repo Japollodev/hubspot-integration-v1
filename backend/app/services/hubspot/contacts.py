@@ -19,6 +19,7 @@ FIELD_TO_PROPERTY: dict[str, str] = {
     "email": "email",
     "phone": "phone",
     "job_title": "jobtitle",
+    "website": "website",
 }
 
 
@@ -47,7 +48,7 @@ class HubSpotContactsClient:
                 headers={"Authorization": f"Bearer {self._token}"},
                 params={
                     "idProperty": "email",
-                    "properties": "email,firstname,lastname,phone,jobtitle",
+                    "properties": ",".join(FIELD_TO_PROPERTY.values()),
                 },
                 timeout=self._timeout if self._timeout is not None else httpx.USE_CLIENT_DEFAULT,
             )

@@ -37,6 +37,7 @@ class ContactFields(BaseModel):
     email: str | None = None
     phone: str | None = None
     job_title: str | None = None
+    website: str | None = None
     evidence: dict[str, FieldEvidenceOut] = Field(default_factory=dict)
 
 

@@ -28,6 +28,7 @@ SAMPLE_VALUES = {
     "email": "ada.lovelace@example.com",
     "phone": "+1 555 0100",
     "job_title": "Head of Engineering",
+    "website": "www.example.com",
 }
 SAMPLE_CONTACT_JSON: dict[str, Any] = {
     **SAMPLE_VALUES,

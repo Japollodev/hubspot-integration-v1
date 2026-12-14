@@ -70,7 +70,8 @@ export interface FieldEvidence {
   note: string | null;
 }
 
-export type ContactFieldName = 'first_name' | 'last_name' | 'email' | 'phone' | 'job_title';
+export type ContactFieldName =
+  'first_name' | 'last_name' | 'email' | 'phone' | 'job_title' | 'website';
 
 /** Extracted contact. null = absent or unreadable on the card (see `evidence` for why). */
 export interface ContactFields {
@@ -85,6 +86,7 @@ export interface ContactFields {
   email: string | null;
   phone: string | null;
   job_title: string | null;
+  website: string | null;
 }
 
 export type ContactLookupStatus = 'matched' | 'no_match' | 'not_checked' | 'failed';

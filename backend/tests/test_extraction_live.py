@@ -27,6 +27,7 @@ EXPECTED = {
     "email": "ada.lovelace@example.com",
     "phone": "+1 555 0100",
     "job_title": "Head of Engineering",
+    "website": "www.example.com",
 }
 
 

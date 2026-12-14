@@ -7,7 +7,18 @@ from app.services.uploads import ValidatedImage
 
 Legibility = Literal["clear", "partial", "unreadable", "absent"]
 
-CONTACT_FIELDS: tuple[str, ...] = ("first_name", "last_name", "email", "phone", "job_title")
+CONTACT_FIELDS: tuple[str, ...] = (
+    "first_name",
+    "last_name",
+    "email",
+    "phone",
+    "job_title",
+    "website",
+)
+
+# Nice to have, never required: an unclear optional field is left blank instead of holding the
+# whole contact for review (Step 5).
+OPTIONAL_FIELDS: frozenset[str] = frozenset({"website"})
 
 
 @dataclass(frozen=True)
@@ -32,6 +43,7 @@ class ExtractedContact:
     email: str | None = None
     phone: str | None = None
     job_title: str | None = None
+    website: str | None = None
     # Keyed by field name (see CONTACT_FIELDS). Empty for extractors that keep no evidence.
     evidence: dict[str, FieldEvidence] = field(default_factory=dict)
     # Model that produced the values, if any (e.g. "gpt-4o-mini").

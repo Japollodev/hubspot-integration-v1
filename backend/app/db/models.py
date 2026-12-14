@@ -88,6 +88,7 @@ class ContactExtraction(Base):
     email: Mapped[str | None] = mapped_column(String(320))
     phone: Mapped[str | None] = mapped_column(String(64))
     job_title: Mapped[str | None] = mapped_column(String(255))
+    website: Mapped[str | None] = mapped_column(String(255))
 
     status: Mapped[ExtractionStatus] = mapped_column(
         Enum(

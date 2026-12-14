@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 from app.db.models import ContactSaveStatus
 from app.services.extraction import ExtractedContact
+from app.services.extraction.base import OPTIONAL_FIELDS
 from app.services.hubspot.contacts import FIELD_TO_PROPERTY, HubSpotContactsClient
 from app.services.hubspot.email import normalize_email
 from app.services.hubspot_files import HubSpotError
@@ -44,6 +45,8 @@ def review_reasons(contact: ExtractedContact) -> list[str]:
     if normalize_email(contact.email) is None:
         reasons.append("email missing or invalid")
     for name, evidence in sorted(contact.evidence.items()):
+        if name in OPTIONAL_FIELDS:
+            continue  # an unclear website is just left blank (extraction already blanked it)
         if evidence.legibility in UNCERTAIN:
             reasons.append(f"{name.replace('_', ' ')} is {evidence.legibility}")
     return reasons

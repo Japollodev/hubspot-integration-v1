@@ -253,6 +253,7 @@ def _to_response(
                 email=extraction.email,
                 phone=extraction.phone,
                 job_title=extraction.job_title,
+                website=extraction.website,
             )
             if extraction
             else None
