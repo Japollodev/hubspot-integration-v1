@@ -38,6 +38,22 @@ The header badge should read **Backend: ok**.
 - **Config:** all settings come from env vars or `.env` via [backend/app/core/config.py](backend/app/core/config.py).
 - **API docs:** http://localhost:8000/api/docs
 
+## AI provider: OpenAI or OpenRouter
+
+Card photos are read by a vision model using the user's own key. In the key form, pick
+**OpenAI** or **OpenRouter** ([quickstart](https://openrouter.ai/docs/quickstart)). The
+browser sends the key as `X-OpenAI-Key` or `X-OpenRouter-Key`. It is used for that one
+request and never stored on the server.
+
+- OpenAI uses `OPENAI_MODEL` (default `gpt-4o-mini`) through the Responses API.
+- OpenRouter uses `OPENROUTER_MODEL` (default `openai/gpt-4o-mini`) through Chat Completions,
+  with `provider.require_parameters` so it only routes to providers that honour the strict
+  JSON schema. The model must accept image input.
+- `POST /api/openrouter/verify` checks a key (`GET /key`) and the model (`GET /models/{model}/endpoints`)
+  without spending tokens.
+- `OPENAI_API_KEY` / `OPENROUTER_API_KEY` in `.env` are dev-only fallbacks, ignored in production.
+- `make test-live-openrouter` runs the Step 3 live extraction checks through OpenRouter.
+
 ## HubSpot contact lookup
 
 `POST /api/contacts/lookup` accepts `{"email":"ada@example.com"}` and returns the lookup

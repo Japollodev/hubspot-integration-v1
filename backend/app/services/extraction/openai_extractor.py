@@ -1,4 +1,5 @@
-"""Build-plan Step 3: structured contact extraction from a business-card photo with OpenAI vision.
+"""Build-plan Step 3: structured contact extraction from a business-card photo with OpenAI vision
+(or any OpenRouter vision model).
 
 Two layers keep "absent or unreadable fields stay blank":
 1. The prompt tells the model to transcribe only, never infer, and to rate each field's legibility.
@@ -18,6 +19,8 @@ from pydantic import BaseModel, Field
 
 from app.services.extraction.base import (
     CONTACT_FIELDS,
+    PROVIDER_LABELS,
+    AIProvider,
     ExtractedContact,
     ExtractionError,
     FieldEvidence,
@@ -108,64 +111,109 @@ def apply_blank_rules(raw: CardExtraction, *, model: str | None = None) -> Extra
 
 
 class OpenAIContactExtractor:
-    """Uses the caller's (user's) OpenAI key via the injected client. Never logs the key."""
+    """Uses the caller's (user's) OpenAI or OpenRouter key via the injected client.
 
-    name = "openai"
+    OpenAI goes through the Responses API. OpenRouter goes through Chat Completions, its primary
+    OpenAI-compatible API for image input + structured outputs, with `require_parameters` so it
+    only routes to providers that honour the strict JSON schema. Never logs the key.
+    """
 
-    def __init__(self, client: AsyncOpenAI, *, model: str, max_px: int) -> None:
+    def __init__(
+        self, client: AsyncOpenAI, *, model: str, max_px: int, provider: AIProvider = "openai"
+    ) -> None:
         self._client = client
         self._model = model
         self._max_px = max_px
+        self._provider: AIProvider = provider
+        self.name: str = provider
 
     async def extract(self, image: ValidatedImage) -> ExtractedContact:
         data, mime = prepare_for_vision(image, max_px=self._max_px)
         data_url = f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+        label = PROVIDER_LABELS[self._provider]
 
         try:
-            response = await self._client.responses.parse(
-                model=self._model,
-                instructions=SYSTEM_PROMPT,
-                input=[
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "input_text", "text": USER_PROMPT},
-                            {"type": "input_image", "image_url": data_url, "detail": "high"},
-                        ],
-                    }
-                ],
-                text_format=CardExtraction,
-                temperature=0,
-                store=False,  # don't retain users' card photos on OpenAI's side
-            )
+            if self._provider == "openrouter":
+                parsed = await self._read_with_chat_completions(data_url)
+            else:
+                parsed = await self._read_with_responses(data_url)
         except openai.AuthenticationError as exc:
-            raise OpenAIKeyError("invalid") from exc
+            raise OpenAIKeyError("invalid", self._provider) from exc
         except openai.APIError as exc:
-            raise _to_extraction_error(exc, self._model) from exc
+            raise _to_extraction_error(exc, self._model, self._provider) from exc
         except (openai.LengthFinishReasonError, openai.ContentFilterFinishReasonError) as exc:
-            raise ExtractionError("OpenAI did not return a complete reading.") from exc
+            raise ExtractionError(f"{label} did not return a complete reading.") from exc
 
-        parsed = response.output_parsed
         if not isinstance(parsed, CardExtraction):
-            raise ExtractionError("OpenAI declined to read this image.", code="openai_refused")
+            raise ExtractionError(f"{label} declined to read this image.", code="openai_refused")
         return apply_blank_rules(parsed, model=self._model)
 
+    async def _read_with_responses(self, data_url: str) -> CardExtraction | None:
+        response = await self._client.responses.parse(
+            model=self._model,
+            instructions=SYSTEM_PROMPT,
+            input=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": USER_PROMPT},
+                        {"type": "input_image", "image_url": data_url, "detail": "high"},
+                    ],
+                }
+            ],
+            text_format=CardExtraction,
+            temperature=0,
+            store=False,  # don't retain users' card photos on OpenAI's side
+        )
+        return response.output_parsed
 
-def _to_extraction_error(exc: openai.APIError, model: str) -> ExtractionError:
+    async def _read_with_chat_completions(self, data_url: str) -> CardExtraction | None:
+        completion = await self._client.chat.completions.parse(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": USER_PROMPT},
+                        {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}},
+                    ],
+                },
+            ],
+            response_format=CardExtraction,
+            temperature=0,
+            # Only route to OpenRouter providers that support every parameter we send
+            # (here: the strict json_schema), instead of silently ignoring the schema.
+            extra_body={"provider": {"require_parameters": True}},
+        )
+        if not completion.choices:
+            return None
+        return completion.choices[0].message.parsed
+
+
+def _to_extraction_error(
+    exc: openai.APIError, model: str, provider: AIProvider = "openai"
+) -> ExtractionError:
     """Map SDK errors to short, user-safe messages (no key material, no raw payloads)."""
+    label = PROVIDER_LABELS[provider]
     if isinstance(exc, openai.APITimeoutError):
-        return ExtractionError("OpenAI timed out reading the photo.", code="openai_timeout")
+        return ExtractionError(f"{label} timed out reading the photo.", code="openai_timeout")
     if isinstance(exc, openai.APIConnectionError):
-        return ExtractionError("OpenAI could not be reached.", code="openai_unreachable")
+        return ExtractionError(f"{label} could not be reached.", code="openai_unreachable")
     if isinstance(exc, openai.RateLimitError):
         return ExtractionError(
-            "Your OpenAI account hit a rate limit or is out of quota.", code="openai_rate_limited"
+            f"Your {label} account hit a rate limit or is out of quota.",
+            code="openai_rate_limited",
+        )
+    status = getattr(exc, "status_code", None)
+    if status == 402:  # OpenRouter: insufficient credits
+        return ExtractionError(
+            f"Your {label} account is out of credits.", code="openai_rate_limited"
         )
     if isinstance(exc, openai.PermissionDeniedError | openai.NotFoundError):
         return ExtractionError(
-            f"Your OpenAI key can't use the model '{model}'.", code="openai_model_unavailable"
+            f"Your {label} key can't use the model '{model}'.", code="openai_model_unavailable"
         )
-    status = getattr(exc, "status_code", None)
     return ExtractionError(
-        f"OpenAI returned an error{f' ({status})' if status else ''}.", code="openai_error"
+        f"{label} returned an error{f' ({status})' if status else ''}.", code="openai_error"
     )

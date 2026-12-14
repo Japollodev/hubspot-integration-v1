@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import asyncpg  # type: ignore[import-untyped]
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -19,6 +20,31 @@ from app.services.extraction.sample import SampleContactExtractor
 ClientFactory = Callable[..., TestClient]
 
 DEFAULT_TEST_DB = "postgresql+asyncpg://importer:importer@localhost:5432/importer_test"
+
+
+# What HubSpot really sends for GET /crm/v3/objects/contacts/{email}?idProperty=email when the
+# email isn't in the portal: an HTML page, not a JSON error (captured from the test account).
+HUBSPOT_NOT_FOUND_HTML = """<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html;charset=utf-8"/>
+<title>Error 404 Not Found</title>
+</head>
+<body><h2>HTTP ERROR 404</h2>
+<p>Resource not found</p>
+</body>
+</html>
+"""
+
+
+def hubspot_contact_not_found() -> httpx.Response:
+    return httpx.Response(
+        404,
+        text=HUBSPOT_NOT_FOUND_HTML,
+        headers={
+            "content-type": "text/html;charset=iso-8859-1",
+            "x-hubspot-correlation-id": "01a272a0-0200-7955-94d2-0d377d04ac31",
+        },
+    )
 
 
 def asyncpg_dsn(url: str | URL) -> str:

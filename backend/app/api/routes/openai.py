@@ -14,9 +14,11 @@ router = APIRouter(prefix="/openai", tags=["openai"])
 
 
 class OpenAIStatus(BaseModel):
-    # True when a dev-only .env key will be used if the browser sends none.
+    # True when a dev-only .env key (OpenAI or OpenRouter) will be used if the browser sends none.
     server_key_available: bool
     model: str
+    # Model used when the user brings an OpenRouter key instead.
+    openrouter_model: str
 
 
 class VerifyResult(BaseModel):
@@ -32,7 +34,9 @@ def _settings(request: Request) -> Settings:
 @router.get("/status")
 async def openai_status(settings: Annotated[Settings, Depends(_settings)]) -> OpenAIStatus:
     return OpenAIStatus(
-        server_key_available=settings.server_openai_key is not None, model=settings.openai_model
+        server_key_available=bool(settings.server_openai_key or settings.server_openrouter_key),
+        model=settings.openai_model,
+        openrouter_model=settings.openrouter_model,
     )
 
 

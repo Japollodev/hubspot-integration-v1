@@ -7,6 +7,9 @@ from fastapi import Request
 from app.core.config import Settings
 from app.services.hubspot_files import HubSpotError
 
+# Sent by HubSpot on every API response, including the HTML 404 for an unknown email.
+HUBSPOT_CORRELATION_HEADER = "x-hubspot-correlation-id"
+
 
 @dataclass(frozen=True)
 class HubSpotContact:
@@ -41,12 +44,15 @@ class HubSpotContactsClient:
             raise HubSpotError(f"HubSpot unreachable: {type(exc).__name__}") from exc
 
         if response.status_code == 404:
-            # Only HubSpot's own "no such contact" answer means no match. Any other 404 (wrong
-            # API base, proxy, path typo) is a failure: treating it as "no match" would make
-            # Step 5 create a duplicate contact on every upload.
-            if _is_object_not_found(response):
+            # HubSpot answers an unknown email with a bare HTML 404 (no JSON body), so the body
+            # can't tell us it's a real "no such contact". The correlation-id header can: HubSpot
+            # sends it on every response. A 404 without it came from somewhere else (wrong API
+            # base, proxy), and treating that as "no match" would make Step 5 create duplicates.
+            if HUBSPOT_CORRELATION_HEADER in response.headers:
                 return None
-            raise HubSpotError("HubSpot returned 404 without OBJECT_NOT_FOUND; check the API base")
+            raise HubSpotError(
+                f"HubSpot returned 404 without {HUBSPOT_CORRELATION_HEADER}; check the API base"
+            )
         if response.status_code == 401:
             raise HubSpotError("HubSpot returned 401: check the access token")
         if response.status_code == 403:
@@ -70,14 +76,6 @@ class HubSpotContactsClient:
             if isinstance(value, str) or value is None
         }
         return HubSpotContact(contact_id, clean_properties.get("email") or email, clean_properties)
-
-
-def _is_object_not_found(response: httpx.Response) -> bool:
-    try:
-        body = response.json()
-    except ValueError:
-        return False
-    return isinstance(body, dict) and body.get("category") == "OBJECT_NOT_FOUND"
 
 
 def get_hubspot_contacts(request: Request) -> HubSpotContactsClient | None:
