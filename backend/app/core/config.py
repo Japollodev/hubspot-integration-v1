@@ -50,7 +50,16 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"  # must support vision + structured outputs
     openai_api_base: str = "https://api.openai.com/v1"
     openai_timeout_s: float = 60.0
-    openai_max_image_px: int = 2048  # long-edge cap for the copy sent to OpenAI
+    openai_max_image_px: int = 2048  # long-edge cap for the copy sent to OpenAI (or OpenRouter)
+    # OpenRouter: an OpenAI-compatible alternative. Users may bring an OpenRouter key instead
+    # (X-OpenRouter-Key header). openrouter_api_key is a DEV-ONLY fallback, like openai_api_key.
+    openrouter_api_key: SecretStr | None = None
+    # "author/slug" (https://openrouter.ai/models). Must accept images + structured outputs.
+    openrouter_model: str = "openai/gpt-4o-mini"
+    openrouter_api_base: str = "https://openrouter.ai/api/v1"
+    # Optional attribution headers (HTTP-Referer / X-OpenRouter-Title) for openrouter.ai rankings.
+    openrouter_site_url: str | None = None
+    openrouter_app_title: str | None = "HubSpot CRM Importer"
     # HubSpot private-app token (test account).
     # Scopes: `files`, `crm.objects.contacts.read`, `crm.objects.contacts.write`.
     hubspot_access_token: SecretStr | None = None
@@ -67,6 +76,13 @@ class Settings(BaseSettings):
         if self.environment == "production" or self.openai_api_key is None:
             return None
         return self.openai_api_key.get_secret_value() or None
+
+    @property
+    def server_openrouter_key(self) -> str | None:
+        """The .env OpenRouter key, only outside production (same rule as server_openai_key)."""
+        if self.environment == "production" or self.openrouter_api_key is None:
+            return None
+        return self.openrouter_api_key.get_secret_value() or None
 
     @property
     def max_upload_bytes(self) -> int:

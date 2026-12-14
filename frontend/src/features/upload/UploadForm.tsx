@@ -9,7 +9,13 @@ import {
   type UploadResponse,
 } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
-import { clearOpenAIKey, getOpenAIKey, maskKey } from '../../lib/openaiKey';
+import {
+  clearOpenAIKey,
+  getStoredKey,
+  maskKey,
+  PROVIDER_LABELS,
+  type StoredKey,
+} from '../../lib/openaiKey';
 import { OpenAIKeyForm } from '../openai/OpenAIKeyForm';
 import { ContactCard } from './ContactCard';
 
@@ -37,8 +43,11 @@ export function UploadForm() {
   const abortRef = useRef<AbortController | null>(null);
   const previewRef = useRef<string | null>(null);
 
-  // Bring-your-own-key: the user's key (browser storage) or, in dev, the server's fallback key.
-  const [apiKey, setApiKey] = useState<string | null>(() => getOpenAIKey());
+  // Bring-your-own-key: the user's OpenAI or OpenRouter key (browser storage) or, in dev, the
+  // server's fallback key.
+  const [apiKey, setApiKey] = useState<StoredKey | null>(() => getStoredKey());
+  // Provider the user last used, so a "please re-enter" prompt opens on the same tab.
+  const [lastProvider, setLastProvider] = useState(apiKey?.provider ?? 'openai');
   const [serverKey, setServerKey] = useState(false);
   // Set when the user must (re-)enter a key; holds the reason shown above the form.
   const [keyPrompt, setKeyPrompt] = useState<{ message: string | null } | null>(null);
@@ -53,8 +62,9 @@ export function UploadForm() {
 
   const needsKey = keyPrompt !== null || (!apiKey && !serverKey);
 
-  function onKeySaved(key: string) {
+  function onKeySaved(key: StoredKey) {
     setApiKey(key);
+    setLastProvider(key.provider);
     setKeyPrompt(null);
   }
 
@@ -126,6 +136,7 @@ export function UploadForm() {
       {needsKey ? (
         <OpenAIKeyForm
           message={keyPrompt?.message}
+          initialProvider={lastProvider}
           onSaved={onKeySaved}
           onCancel={keyPrompt && (apiKey || serverKey) ? () => setKeyPrompt(null) : undefined}
         />
@@ -188,19 +199,20 @@ function KeyStatus({
   onChange,
   onForget,
 }: {
-  apiKey: string | null;
+  apiKey: StoredKey | null;
   onChange: () => void;
   onForget: () => void;
 }) {
   return (
     <div
-      aria-label="OpenAI key status"
+      aria-label="AI key status"
       className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md bg-slate-100 px-4 py-2 text-xs text-slate-700"
     >
       {apiKey ? (
         <>
           <span>
-            Using your OpenAI key <code className="font-mono">{maskKey(apiKey)}</code>
+            Using your {PROVIDER_LABELS[apiKey.provider]} key{' '}
+            <code className="font-mono">{maskKey(apiKey.key)}</code>
           </span>
           <button type="button" onClick={onChange} className="text-brand underline">
             Change
@@ -211,7 +223,7 @@ function KeyStatus({
         </>
       ) : (
         <>
-          <span>Using the server&apos;s development OpenAI key.</span>
+          <span>Using the server&apos;s development AI key.</span>
           <button type="button" onClick={onChange} className="text-brand underline">
             Use my own key
           </button>

@@ -2,10 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { vi } from 'vitest';
 import type { UploadResponse } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
-import { getOpenAIKey, setOpenAIKey } from '../../lib/openaiKey';
+import { getOpenAIKey, getStoredKey, setOpenAIKey, setStoredKey } from '../../lib/openaiKey';
 import { MAX_UPLOAD_BYTES, UploadForm } from './UploadForm';
 
 const USER_KEY = 'sk-test-user-key-abcd';
+const OPENROUTER_KEY = 'sk-or-v1-test-key-wxyz';
 
 const recordUrl = 'https://app.hubspot.com/contacts/123/record/0-1/42';
 
@@ -93,7 +94,7 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     });
     render(<UploadForm />);
 
-    expect(screen.getByLabelText('OpenAI key status')).toHaveTextContent('sk-…abcd');
+    expect(screen.getByLabelText('AI key status')).toHaveTextContent('sk-…abcd');
     const upload = screen.getByRole('button', { name: 'Upload' });
     expect(upload).toBeDisabled();
 
@@ -222,7 +223,7 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     render(<UploadForm />);
     selectAndUpload();
 
-    const form = await screen.findByRole('form', { name: 'OpenAI API key' });
+    const form = await screen.findByRole('form', { name: 'AI API key' });
     expect(form).toHaveTextContent('OpenAI rejected the API key');
     expect(getOpenAIKey()).toBeNull();
     expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled();
@@ -246,7 +247,7 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     render(<UploadForm />);
     fireEvent.click(screen.getByRole('button', { name: 'Forget' }));
     expect(getOpenAIKey()).toBeNull();
-    expect(screen.getByRole('form', { name: 'OpenAI API key' })).toBeInTheDocument();
+    expect(screen.getByRole('form', { name: 'AI API key' })).toBeInTheDocument();
   });
 
   it('rejects files over the limit without calling the server', () => {
@@ -275,7 +276,7 @@ describe('UploadForm (bring your own key)', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Verify & save' }));
 
-    expect(await screen.findByLabelText('OpenAI key status')).toHaveTextContent('sk-…abcd');
+    expect(await screen.findByLabelText('AI key status')).toHaveTextContent('sk-…abcd');
     expect(sessionStorage.getItem('hubspot-importer.openai-key')).toBe(USER_KEY);
     expect(localStorage.length).toBe(0);
     const verify = fetchSpy.mock.calls.find(([url]) => url === '/api/openai/verify')!;
@@ -299,7 +300,7 @@ describe('UploadForm (bring your own key)', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: /remember on this device/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & save' }));
 
-    await screen.findByLabelText('OpenAI key status');
+    await screen.findByLabelText('AI key status');
     expect(localStorage.getItem('hubspot-importer.openai-key')).toBe(USER_KEY);
     expect(sessionStorage.length).toBe(0);
   });
@@ -337,10 +338,10 @@ describe('UploadForm (bring your own key)', () => {
     });
     render(<UploadForm />);
 
-    expect(await screen.findByText(/server's development OpenAI key/)).toBeInTheDocument();
+    expect(await screen.findByText(/server's development AI key/)).toBeInTheDocument();
     selectAndUpload();
 
-    const form = await screen.findByRole('form', { name: 'OpenAI API key' });
+    const form = await screen.findByRole('form', { name: 'AI API key' });
     expect(form).toHaveTextContent('Add your OpenAI API key to extract contacts.');
     await waitFor(() => expect(uploadCalls(fetchSpy)).toHaveLength(1));
     const [, init] = uploadCalls(fetchSpy)[0]!;
@@ -356,5 +357,67 @@ describe('formatBytes', () => {
     [10 * 1024 * 1024, '10.0 MB'],
   ])('%i -> %s', (n, expected) => {
     expect(formatBytes(n)).toBe(expected);
+  });
+});
+
+describe('UploadForm (OpenRouter key)', () => {
+  it('lets the user pick OpenRouter, verifies with /openrouter/verify and uploads with it', async () => {
+    const fetchSpy = mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/openrouter/verify': { status: 200, body: { valid: true, message: null } },
+      '/api/uploads': { status: 200, body: result },
+    });
+    render(<UploadForm />);
+
+    fireEvent.click(screen.getByRole('radio', { name: 'OpenRouter' }));
+    expect(
+      screen.getByRole('heading', { name: 'Add your OpenRouter API key' }),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('OpenRouter API key', { selector: 'input' }), {
+      target: { value: OPENROUTER_KEY },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify & save' }));
+
+    const status = await screen.findByLabelText('AI key status');
+    expect(status).toHaveTextContent('Using your OpenRouter key');
+    expect(status).toHaveTextContent('sk-…wxyz');
+    expect(getStoredKey()).toEqual({ provider: 'openrouter', key: OPENROUTER_KEY });
+    expect(getOpenAIKey()).toBeNull();
+    const verify = fetchSpy.mock.calls.find(([url]) => url === '/api/openrouter/verify')!;
+    expect((verify[1]?.headers as Record<string, string>)['X-OpenRouter-Key']).toBe(OPENROUTER_KEY);
+
+    selectAndUpload();
+    await screen.findByText('Upload complete');
+    const headers = uploadCalls(fetchSpy)[0]![1]?.headers as Record<string, string>;
+    expect(headers['X-OpenRouter-Key']).toBe(OPENROUTER_KEY);
+    expect(headers['X-OpenAI-Key']).toBeUndefined();
+  });
+
+  it('re-opens the key form on the OpenRouter option when that key is rejected', async () => {
+    setStoredKey('openrouter', OPENROUTER_KEY, { remember: false });
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': {
+        status: 401,
+        body: {
+          error: {
+            code: 'openai_key_invalid',
+            message: 'OpenRouter rejected the API key. Check it and enter it again.',
+          },
+        },
+      },
+    });
+    render(<UploadForm />);
+
+    selectAndUpload();
+    const form = await screen.findByRole('form', { name: 'AI API key' });
+    expect(form).toHaveTextContent('OpenRouter rejected the API key');
+    expect(screen.getByRole('radio', { name: 'OpenRouter' })).toBeChecked();
+    expect(getStoredKey()).toBeNull();
+  });
+
+  it('treats a key saved before OpenRouter existed as an OpenAI key', () => {
+    sessionStorage.setItem('hubspot-importer.openai-key', USER_KEY);
+    expect(getStoredKey()).toEqual({ provider: 'openai', key: USER_KEY });
   });
 });

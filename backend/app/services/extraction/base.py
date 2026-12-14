@@ -53,16 +53,26 @@ class ExtractionError(Exception):
         self.code = code
 
 
-class OpenAIKeyError(Exception):
-    """The OpenAI key is missing or was rejected. The user must supply a (new) key."""
+AIProvider = Literal["openai", "openrouter"]
+PROVIDER_LABELS: dict[AIProvider, str] = {"openai": "OpenAI", "openrouter": "OpenRouter"}
 
-    def __init__(self, reason: Literal["missing", "invalid"]) -> None:
+
+class OpenAIKeyError(Exception):
+    """The AI key (OpenAI or OpenRouter) is missing or was rejected; the user must enter one.
+
+    The code stays `openai_key_*` for either provider: the UI keys its "enter a key" prompt on it.
+    """
+
+    def __init__(
+        self, reason: Literal["missing", "invalid"], provider: AIProvider = "openai"
+    ) -> None:
         self.reason = reason
+        self.provider = provider
         self.code = f"openai_key_{reason}"
         super().__init__(
-            "Add your OpenAI API key to extract contacts."
+            "Add your OpenAI or OpenRouter API key to extract contacts."
             if reason == "missing"
-            else "OpenAI rejected the API key. Check it and enter it again."
+            else f"{PROVIDER_LABELS[provider]} rejected the API key. Check it and enter it again."
         )
 
 

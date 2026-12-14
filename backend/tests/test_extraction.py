@@ -94,6 +94,39 @@ def extractor_with(handler: OpenAIHandler) -> OpenAIContactExtractor:
     return OpenAIContactExtractor(client, model="gpt-4o-mini", max_px=2048)
 
 
+OPENROUTER_KEY = "sk-or-v1-user-test-key-5678"
+
+
+def chat_completion_body(payload: dict[str, Any]) -> dict[str, Any]:
+    """Minimal Chat Completions body (what OpenRouter returns) whose message is `payload`."""
+    return {
+        "id": "gen_test",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "openai/gpt-4o-mini",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": json.dumps(payload)},
+            }
+        ],
+    }
+
+
+def openrouter_extractor_with(handler: OpenAIHandler) -> OpenAIContactExtractor:
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    client = openai.AsyncOpenAI(
+        api_key=OPENROUTER_KEY,
+        base_url="https://openrouter.ai/api/v1",
+        http_client=http,
+        max_retries=0,
+    )
+    return OpenAIContactExtractor(
+        client, model="openai/gpt-4o-mini", max_px=2048, provider="openrouter"
+    )
+
+
 @pytest.fixture
 def openai_mock(monkeypatch: pytest.MonkeyPatch) -> Callable[[OpenAIHandler], list[httpx2.Request]]:
     """Route the app's shared OpenAI pool to a handler. Call BEFORE make_client()."""
@@ -125,8 +158,12 @@ def count_uploads(database_url: str) -> int:
     return asyncio.run(_q())
 
 
-def post_card(client: TestClient, *, key: str | None = USER_KEY) -> httpx2.Response:
+def post_card(
+    client: TestClient, *, key: str | None = USER_KEY, openrouter_key: str | None = None
+) -> httpx2.Response:
     headers = {"X-OpenAI-Key": key} if key else {}
+    if openrouter_key:
+        headers["X-OpenRouter-Key"] = openrouter_key
     res: httpx2.Response = client.post(
         "/api/uploads", files={"file": ("card.png", CLEAR_CARD, "image/png")}, headers=headers
     )
@@ -297,6 +334,80 @@ def test_extractor_timeout_is_extraction_error() -> None:
     assert exc.value.code == "openai_timeout"
 
 
+# ---------------------------------------------------------------- OpenRouter extractor
+
+
+def test_openrouter_extractor_uses_chat_completions_with_strict_schema() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, json=chat_completion_body(card()))
+
+    extractor = openrouter_extractor_with(handler)
+    result = asyncio.run(extractor.extract(image_of(CLEAR_CARD)))
+
+    assert extractor.name == "openrouter"
+    assert result.email == "ada.lovelace@example.com"
+    assert result.model == "openai/gpt-4o-mini"
+    (req,) = seen
+    assert req.url.host == "openrouter.ai"
+    assert req.url.path == "/api/v1/chat/completions"
+    assert req.headers["authorization"] == f"Bearer {OPENROUTER_KEY}"
+    body = json.loads(req.content)
+    assert body["model"] == "openai/gpt-4o-mini"
+    assert body["temperature"] == 0
+    assert body["provider"] == {"require_parameters": True}
+    assert body["response_format"]["type"] == "json_schema"
+    assert body["response_format"]["json_schema"]["strict"] is True
+    system, user = body["messages"]
+    assert "never infer" in system["content"].lower()
+    image_part = user["content"][1]
+    assert image_part["type"] == "image_url"
+    assert image_part["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_openrouter_blank_rules_still_apply() -> None:
+    blurry = card_field(None, "unreadable", source_text="???@???", note="blurred")
+    result = asyncio.run(
+        openrouter_extractor_with(
+            lambda _: httpx2.Response(200, json=chat_completion_body(card(email=blurry)))
+        ).extract(image_of(CLEAR_CARD))
+    )
+    assert result.email is None
+    assert result.evidence["email"].note == "blurred"
+
+
+def test_openrouter_401_means_invalid_key_and_names_openrouter() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(401, json={"error": {"message": "User not found.", "code": 401}})
+
+    with pytest.raises(OpenAIKeyError) as exc:
+        asyncio.run(openrouter_extractor_with(handler).extract(image_of(CLEAR_CARD)))
+    assert exc.value.code == "openai_key_invalid"
+    assert "OpenRouter rejected" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "message_part"),
+    [
+        (402, "openai_rate_limited", "out of credits"),
+        (429, "openai_rate_limited", "OpenRouter account"),
+        (404, "openai_model_unavailable", "openai/gpt-4o-mini"),
+        (500, "openai_error", "OpenRouter returned an error"),
+    ],
+)
+def test_openrouter_maps_api_errors(status: int, code: str, message_part: str) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(status, json={"error": {"message": "nope", "code": status}})
+
+    with pytest.raises(ExtractionError) as exc:
+        asyncio.run(openrouter_extractor_with(handler).extract(image_of(CLEAR_CARD)))
+    assert exc.value.code == code
+    assert message_part in str(exc.value)
+    assert OPENROUTER_KEY not in str(exc.value)
+
+
 # ---------------------------------------------------------------- 3.7/3.8 BYOK through the API
 
 
@@ -427,7 +538,13 @@ def test_status_reports_server_key_mode(make_client: ClientFactory) -> None:
     assert make_client().get("/api/openai/status").json() == {
         "server_key_available": False,
         "model": "gpt-4o-mini",
+        "openrouter_model": "openai/gpt-4o-mini",
     }
+    assert (
+        make_client(openrouter_api_key="sk-or-dev")
+        .get("/api/openai/status")
+        .json()["server_key_available"]
+    )
     assert (
         make_client(openai_api_key="sk-dev")
         .get("/api/openai/status")
@@ -477,3 +594,114 @@ def test_verify_when_openai_unreachable_is_502(
     res = make_client().post("/api/openai/verify", headers={"X-OpenAI-Key": USER_KEY})
     assert res.status_code == 502
     assert res.json()["error"]["code"] == "openai_unreachable"
+
+
+# ---------------------------------------------------------------- OpenRouter BYOK through the API
+
+
+def test_upload_with_openrouter_key_uses_openrouter(
+    openai_mock: Callable[[OpenAIHandler], list[httpx2.Request]],
+    make_client: ClientFactory,
+    clean_db: str,
+) -> None:
+    seen = openai_mock(lambda _: httpx2.Response(200, json=chat_completion_body(card())))
+    client = make_client(database_url=clean_db, fake_extractor=False, openai_api_key="sk-dev")
+
+    res = post_card(client, key=None, openrouter_key=OPENROUTER_KEY)
+
+    assert res.status_code == 200
+    contact = res.json()["contact"]
+    assert contact["extractor"] == "openrouter"
+    assert contact["model"] == "openai/gpt-4o-mini"
+    assert contact["first_name"] == "Ada"
+    (req,) = seen
+    assert str(req.url) == "https://openrouter.ai/api/v1/chat/completions"
+    assert req.headers["authorization"] == f"Bearer {OPENROUTER_KEY}"
+    assert req.headers["x-openrouter-title"] == "HubSpot CRM Importer"
+    assert "http-referer" not in req.headers
+
+
+def test_dev_env_openrouter_key_is_used_when_it_is_the_only_key(
+    openai_mock: Callable[[OpenAIHandler], list[httpx2.Request]],
+    make_client: ClientFactory,
+    clean_db: str,
+) -> None:
+    seen = openai_mock(lambda _: httpx2.Response(200, json=chat_completion_body(card())))
+    client = make_client(
+        database_url=clean_db, fake_extractor=False, openrouter_api_key="sk-or-dev-env"
+    )
+    assert post_card(client, key=None).status_code == 200
+    assert seen[0].url.host == "openrouter.ai"
+    assert seen[0].headers["authorization"] == "Bearer sk-or-dev-env"
+
+
+def test_production_ignores_env_openrouter_key(make_client: ClientFactory, clean_db: str) -> None:
+    client = make_client(
+        database_url=clean_db,
+        fake_extractor=False,
+        environment="production",
+        openrouter_api_key="sk-or-developer",
+    )
+    res = post_card(client, key=None)
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "openai_key_missing"
+
+
+def openrouter_api(
+    key: int = 200, model: int = 200, modalities: list[str] | None = None
+) -> OpenAIHandler:
+    """Fake OpenRouter GET /key and GET /models/{model}/endpoints."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/api/v1/key":
+            return httpx2.Response(key, json={"data": {"label": "sk-or-v1-us...678"}})
+        if request.url.path == "/api/v1/models/openai/gpt-4o-mini/endpoints":
+            arch = {"input_modalities": modalities or ["text", "image"]}
+            return httpx2.Response(model, json={"data": {"architecture": arch, "endpoints": []}})
+        return httpx2.Response(500)
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    ("handler", "valid", "message_part"),
+    [
+        (openrouter_api(), True, None),
+        (openrouter_api(key=401), False, "rejected"),
+        (openrouter_api(model=404), False, "no model named 'openai/gpt-4o-mini'"),
+        (openrouter_api(modalities=["text"]), False, "can't read images"),
+    ],
+)
+def test_verify_openrouter_key(
+    openai_mock: Callable[[OpenAIHandler], list[httpx2.Request]],
+    make_client: ClientFactory,
+    handler: OpenAIHandler,
+    valid: bool,
+    message_part: str | None,
+) -> None:
+    seen = openai_mock(handler)
+    res = make_client().post("/api/openrouter/verify", headers={"X-OpenRouter-Key": OPENROUTER_KEY})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["valid"] is valid
+    if message_part:
+        assert message_part in body["message"]
+    assert seen[0].url.host == "openrouter.ai"
+    assert seen[0].headers["authorization"] == f"Bearer {OPENROUTER_KEY}"
+
+
+def test_verify_openrouter_without_key_is_400(make_client: ClientFactory) -> None:
+    res = make_client(openrouter_api_key="sk-or-dev").post("/api/openrouter/verify")
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "openai_key_missing"
+
+
+def test_verify_openrouter_unreachable_is_502(
+    openai_mock: Callable[[OpenAIHandler], list[httpx2.Request]], make_client: ClientFactory
+) -> None:
+    def down(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("no route", request=request)
+
+    openai_mock(down)
+    res = make_client().post("/api/openrouter/verify", headers={"X-OpenRouter-Key": OPENROUTER_KEY})
+    assert res.status_code == 502

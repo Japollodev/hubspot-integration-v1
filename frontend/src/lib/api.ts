@@ -1,5 +1,7 @@
 /** Typed fetch wrapper. All backend calls go through here so errors are handled uniformly. */
 
+import type { AIProvider, StoredKey } from './openaiKey';
+
 export const API_BASE = import.meta.env.VITE_API_BASE ?? '/api';
 
 export interface ApiErrorBody {
@@ -115,27 +117,43 @@ export interface UploadResponse {
 export const getUpload = (id: string, signal?: AbortSignal) =>
   apiFetch<UploadResponse>(`/uploads/${encodeURIComponent(id)}`, { signal });
 
-/** Header carrying the user's own OpenAI key (bring-your-own-key). */
+/** Headers carrying the user's own key (bring-your-own-key), one per provider. */
 export const OPENAI_KEY_HEADER = 'X-OpenAI-Key';
+export const OPENROUTER_KEY_HEADER = 'X-OpenRouter-Key';
+const KEY_HEADERS: Record<AIProvider, string> = {
+  openai: OPENAI_KEY_HEADER,
+  openrouter: OPENROUTER_KEY_HEADER,
+};
 
-/** Error codes meaning "the user must (re-)enter their OpenAI key". */
+/** Error codes meaning "the user must (re-)enter their key" (OpenAI or OpenRouter). */
 export const OPENAI_KEY_ERRORS = new Set(['openai_key_missing', 'openai_key_invalid']);
+
+function keyHeaders(apiKey?: StoredKey | null): Record<string, string> {
+  return apiKey ? { [KEY_HEADERS[apiKey.provider]]: apiKey.key } : {};
+}
 
 /**
  * POST /api/uploads. No Content-Type header: the browser adds the multipart boundary.
- * `openaiKey` is the user's key; omit it only when the server has a dev fallback key.
+ * `apiKey` is the user's OpenAI or OpenRouter key; omit it only when the server has a dev key.
  */
-export function uploadPhoto(file: File, signal?: AbortSignal, openaiKey?: string | null) {
+export function uploadPhoto(file: File, signal?: AbortSignal, apiKey?: StoredKey | null) {
   const body = new FormData();
   body.append('file', file);
-  const headers: Record<string, string> = openaiKey ? { [OPENAI_KEY_HEADER]: openaiKey } : {};
-  return apiFetch<UploadResponse>('/uploads', { method: 'POST', body, signal, headers });
+  return apiFetch<UploadResponse>('/uploads', {
+    method: 'POST',
+    body,
+    signal,
+    headers: keyHeaders(apiKey),
+  });
 }
 
 export interface OpenAIStatus {
   /** True when the server has a dev-only key it will use if the browser sends none. */
   server_key_available: boolean;
+  /** Model used with an OpenAI key. */
   model: string;
+  /** Model used with an OpenRouter key ("author/slug"). */
+  openrouter_model: string;
 }
 
 export const getOpenAIStatus = (signal?: AbortSignal) =>
@@ -146,10 +164,16 @@ export interface VerifyResult {
   message: string | null;
 }
 
-/** POST /api/openai/verify — checks the key can authenticate and use the configured model. */
-export const verifyOpenAIKey = (key: string, signal?: AbortSignal) =>
-  apiFetch<VerifyResult>('/openai/verify', {
+/**
+ * POST /api/openai/verify or /api/openrouter/verify — checks the key works and can use the
+ * configured model. No tokens are billed.
+ */
+export const verifyApiKey = (apiKey: StoredKey, signal?: AbortSignal) =>
+  apiFetch<VerifyResult>(`/${apiKey.provider}/verify`, {
     method: 'POST',
-    headers: { [OPENAI_KEY_HEADER]: key },
+    headers: keyHeaders(apiKey),
     signal,
   });
+
+export const verifyOpenAIKey = (key: string, signal?: AbortSignal) =>
+  verifyApiKey({ provider: 'openai', key }, signal);
