@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from dataclasses import asdict
@@ -42,6 +43,7 @@ from app.services.extraction import (
     get_contact_extractor,
 )
 from app.services.extraction.base import NOTES_FIELD, SOURCE_KINDS, SourceKind
+from app.services.extraction.image_prep import prepare_for_display
 from app.services.hubspot.account import account_verified, require_verified_account
 from app.services.hubspot.contacts import HubSpotContactsClient, get_hubspot_contacts
 from app.services.hubspot.email import normalize_email
@@ -151,7 +153,15 @@ async def create_upload(
     if fields is None:
         outcome = SaveOutcome(ContactSaveStatus.NEEDS_REVIEW, reason="contact extraction failed")
     else:
-        note = await _note_request(session, upload, fields.source_kind, notes_text=fields.notes)
+        # The upload is happening now. (`upload.created_at` is a server default and isn't
+        # loaded on this in-memory row: the session doesn't expire or refresh on commit.)
+        note = await _note_request(
+            session,
+            upload,
+            fields.source_kind,
+            notes_text=fields.notes,
+            uploaded_at=datetime.now(UTC),
+        )
         outcome = await save_contact(
             contacts, fields, verified=account_verified(request), notes=notes, note=note
         )
@@ -197,9 +207,10 @@ async def get_upload_photo(
     upload_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> Response:
-    """The stored photo bytes, so the review page can show the original next to the fields.
+    """The stored photo, so the review page can show the original next to the fields.
 
     The content type was detected from the bytes at upload time (never the client's claim).
+    HEIC (the iPhone default) is converted to JPEG, because only Safari can show HEIC.
     """
     row = (
         await session.execute(
@@ -208,7 +219,14 @@ async def get_upload_photo(
     ).first()
     if row is None:
         raise AppError("Upload not found.", code="upload_not_found", status_code=404)
-    data, content_type = row
+    stored, stored_type = row
+    try:
+        # Decoding a 12 MP HEIC takes a moment: keep it off the event loop.
+        data, content_type = await asyncio.to_thread(prepare_for_display, stored, stored_type)
+    except ValueError as exc:
+        raise AppError(
+            "The photo could not be shown.", code="photo_unreadable", status_code=422
+        ) from exc
     return Response(
         content=data,
         media_type=content_type,
@@ -232,16 +250,32 @@ async def save_reviewed_upload(
     """Step 5c: save the values a person confirmed on the review page.
 
     Runs the same save path as an upload (re-lookup -> create or fill blanks / hold conflicts
-    -> one note). Only while the save is `needs_review`: any other status returns the stored
-    result, so a second POST never writes twice or adds a second note.
+    -> one note). Only while the save is `needs_review`, or after a review save that failed
+    (see `_can_review`): any other status returns the stored result, so a second POST never
+    writes twice or adds a second note.
     """
     settings: Settings = request.app.state.settings
     confirmed = validate_review(body)  # 422 naming the field; nothing is locked or written yet
 
     upload, extraction, save = await _load(session, upload_id, lock_save=True)
-    if save is None or save.status != ContactSaveStatus.NEEDS_REVIEW:
+    if save is None or not _can_review(save, extraction):
         await session.commit()  # release the row lock
         return _to_response(upload, extraction, save, portal_id=settings.hubspot_portal_id)
+
+    if save.status == ContactSaveStatus.FAILED:
+        # A timed-out create may have succeeded. A different email would bypass its lookup.
+        prior_email = (
+            (save.corrections or {})
+            .get("email", {})
+            .get("confirmed", extraction.email if extraction else None)
+        )
+        if normalize_email(prior_email) != normalize_email(confirmed.values["email"]):
+            raise AppError(
+                "Retry with the original email address.",
+                code="invalid_review",
+                status_code=422,
+                details={"fields": {"email": "The previous save may have reached HubSpot."}},
+            )
 
     source_kind = _source_kind(extraction)
     extracted: dict[str, str | None] = {
@@ -253,7 +287,13 @@ async def save_reviewed_upload(
     save.corrections = find_corrections(extracted, confirmed) or None
     await session.commit()
 
-    note = await _note_request(session, upload, source_kind, notes_text=confirmed.notes)
+    note = await _note_request(
+        session,
+        upload,
+        source_kind,
+        notes_text=confirmed.notes,
+        uploaded_at=upload.created_at,  # loaded by _load's SELECT
+    )
     outcome = await save_contact(
         contacts,
         confirmed.as_contact(source_kind),
@@ -283,6 +323,8 @@ async def discard_reviewed_upload(
 ) -> UploadResponse:
     """Step 5c: the person chose not to save this upload. Writes nothing to HubSpot."""
     upload, extraction, save = await _load(session, upload_id, lock_save=True)
+    # Only `needs_review`: a `failed` save may have written to HubSpot (e.g. a timeout after the
+    # create), and Step 8 finds those by status, so it must not be relabelled `skipped`.
     if save is not None and save.status == ContactSaveStatus.NEEDS_REVIEW:
         save.status = ContactSaveStatus.SKIPPED
         save.reason = "discarded on the review page"
@@ -316,6 +358,22 @@ async def _load(
     return upload, extraction, save
 
 
+def _can_review(save: ContactSave, extraction: ContactExtraction | None) -> bool:
+    """Whether POST /save may write for this upload.
+
+    `needs_review`: the normal case. `failed` on a handwritten upload: a review save that hit a
+    HubSpot error, so the person can try again without uploading and retyping. Handwritten
+    uploads never call HubSpot on the upload path, so `failed` on one always comes from a review
+    save. A retry is safe: the save looks the contact up again (and turns a 409 into the
+    existing contact), and the note is only added after the contact write succeeds.
+    """
+    if save.status == ContactSaveStatus.NEEDS_REVIEW:
+        return True
+    return save.status == ContactSaveStatus.FAILED and _source_kind(extraction) == (
+        "handwritten_notes"
+    )
+
+
 def _source_kind(extraction: ContactExtraction | None) -> SourceKind:
     kind = extraction.source_kind if extraction is not None else None
     for known in SOURCE_KINDS:
@@ -325,9 +383,18 @@ def _source_kind(extraction: ContactExtraction | None) -> SourceKind:
 
 
 async def _note_request(
-    session: AsyncSession, upload: Upload, source_kind: SourceKind, *, notes_text: str | None
+    session: AsyncSession,
+    upload: Upload,
+    source_kind: SourceKind,
+    *,
+    notes_text: str | None,
+    uploaded_at: datetime,
 ) -> NoteRequest:
-    """The timeline note for this upload, plus notes already saved for the same photo."""
+    """The timeline note for this upload, plus notes already saved for the same photo.
+
+    `uploaded_at` goes in the body ("Uploaded …"); the note's `hs_timestamp` is the save time.
+    They differ on the review path, where the save can come days after the upload.
+    """
     now = datetime.now(UTC)
     earlier = await session.execute(
         select(ContactSave.hubspot_contact_id, ContactSave.hubspot_note_id)
@@ -346,7 +413,7 @@ async def _note_request(
             existing.setdefault(contact_id, note_id)
     return NoteRequest(
         body_html=build_note_body(
-            source_kind, uploaded_at=now, notes=notes_text, file_url=upload.hubspot_url
+            source_kind, uploaded_at=uploaded_at, notes=notes_text, file_url=upload.hubspot_url
         ),
         timestamp=now,
         existing=existing,
@@ -359,6 +426,7 @@ def _record_outcome(save: ContactSave, outcome: SaveOutcome) -> None:
     save.filled_fields = outcome.filled_fields or None
     save.conflicts = outcome.conflicts or None
     save.hubspot_note_id = outcome.note_id
+    save.note_reused = outcome.note_reused
     save.reason = outcome.reason
 
 
@@ -375,6 +443,7 @@ def _save_result(save: ContactSave | None, *, portal_id: str | None) -> ContactS
             for name, c in (save.conflicts or {}).items()
         },
         note_id=save.hubspot_note_id,
+        note_reused=bool(save.note_reused),
         reason=save.reason,
         corrections={
             name: FieldCorrection.model_validate(c) for name, c in (save.corrections or {}).items()

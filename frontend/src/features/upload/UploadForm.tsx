@@ -19,7 +19,7 @@ import {
 } from '../../lib/openaiKey';
 import { Toast } from '../../components/Toast';
 import { OpenAIKeyForm } from '../openai/OpenAIKeyForm';
-import { savedMessage } from '../review/messages';
+import { awaitsReview, canRetryReview, noteText, savedMessage } from '../review/messages';
 import { ReviewUpload } from '../review/ReviewUpload';
 import { ContactCard } from './ContactCard';
 
@@ -260,10 +260,6 @@ function KeyStatus({
   );
 }
 
-/** Handwritten notes are never saved automatically: they wait for the review page. */
-const awaitsReview = (result: UploadResponse) =>
-  result.save?.status === 'needs_review' && result.contact?.source_kind === 'handwritten_notes';
-
 function UploadResult({ result, onReview }: { result: UploadResponse; onReview: () => void }) {
   const hs = hubspotLabel[result.hubspot.status];
   return (
@@ -311,7 +307,18 @@ function UploadResult({ result, onReview }: { result: UploadResponse; onReview: 
               {awaitsReview(result) ? (
                 <ReviewPrompt onReview={onReview} />
               ) : (
-                <SaveOutcome save={result.save} />
+                <>
+                  <SaveOutcome save={result.save} />
+                  {canRetryReview(result) && (
+                    <button
+                      type="button"
+                      onClick={onReview}
+                      className="mt-1 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+                    >
+                      Try again
+                    </button>
+                  )}
+                </>
               )}
             </dd>
           </>
@@ -386,7 +393,7 @@ function SaveOutcome({ save }: { save: ContactSaveResult }) {
   return (
     <>
       <SaveStatus save={save} />
-      {save.note_id && <p className="mt-1 text-xs text-slate-600">Note added to the timeline</p>}
+      {noteText(save) && <p className="mt-1 text-xs text-slate-600">{noteText(save)}</p>}
       <SaveConflicts conflicts={save.conflicts} />
     </>
   );

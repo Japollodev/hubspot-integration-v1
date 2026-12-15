@@ -5,7 +5,17 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import DateTime, Enum, ForeignKey, LargeBinary, String, Text, func
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    ForeignKey,
+    LargeBinary,
+    String,
+    Text,
+    false,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -158,6 +168,8 @@ class ContactSave(Base):
     conflicts: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # Timeline note added with this save (Step 5c).
     hubspot_note_id: Mapped[str | None] = mapped_column(String(64))
+    # True when hubspot_note_id belongs to an earlier upload of the same photo (no note added).
+    note_reused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # Why it was held, blocked or failed. Safe to show; never contains secrets.
     reason: Mapped[str | None] = mapped_column(Text)
     # {field: {"extracted": str | None, "confirmed": str | None}} for each value the user changed

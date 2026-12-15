@@ -469,12 +469,13 @@ def test_same_photo_reuses_its_note() -> None:
         "42",
         "n-first",
     )
+    assert outcome.note_reused is True  # the page says "already on the timeline"
 
 
 def test_note_for_another_contact_is_not_reused() -> None:
     other = NoteRequest(NOTE.body_html, NOTE.timestamp, existing={"999": "n-other"})
     outcome, _ = run_save(create_then_note, note=other)
-    assert outcome.note_id == "n1"
+    assert (outcome.note_id, outcome.note_reused) == ("n1", False)
 
 
 def test_note_failure_keeps_the_contact_status() -> None:

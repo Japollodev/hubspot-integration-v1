@@ -124,6 +124,8 @@ export interface ContactSaveResult {
   /** Only the uploaded value: HubSpot's value isn't sent until the API has authentication. */
   conflicts: Record<string, { extracted: string }>;
   note_id: string | null;
+  /** True when note_id is an earlier upload's note (same photo): this save added no note. */
+  note_reused: boolean;
   reason: string | null;
   /** Values the user changed on the review page (Step 5c). */
   corrections: Record<string, { extracted: string | null; confirmed: string | null }>;

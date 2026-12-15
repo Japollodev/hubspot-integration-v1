@@ -21,6 +21,7 @@ const handwritten: UploadResponse = {
     filled_fields: [],
     conflicts: {},
     note_id: null,
+    note_reused: false,
     reason: 'handwritten notes are reviewed before saving; phone is partial',
     corrections: {},
   },
@@ -55,6 +56,17 @@ const saved: UploadResponse = {
     record_url: 'https://app.hubspot.com/contacts/1/record/0-1/77',
     note_id: 'n1',
     reason: null,
+    corrections: { phone: { extracted: null, confirmed: '555-010-2000' } },
+  },
+};
+
+/** A review save that hit a HubSpot error: the server allows trying again. */
+const failedReview: UploadResponse = {
+  ...handwritten,
+  save: {
+    ...handwritten.save!,
+    status: 'failed',
+    reason: 'HubSpot returned 503 for create',
     corrections: { phone: { extracted: null, confirmed: '555-010-2000' } },
   },
 };
@@ -165,11 +177,26 @@ describe('ReviewUpload', () => {
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(skipped));
     expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(['/api/uploads/u1/discard']);
   });
+
+  it('after a failed save, keeps the values entered and offers no Discard', () => {
+    render(<ReviewUpload upload={failedReview} onDone={vi.fn()} onCancel={vi.fn()} />);
+
+    expect(screen.getByText(/The last save failed: HubSpot returned 503/)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Email/)).toHaveAttribute('readonly');
+    expect(screen.getByLabelText(/Phone/)).toHaveValue('555-010-2000'); // the correction
+    expect(screen.getByLabelText('First name')).toHaveValue('Grace'); // unchanged, extracted
+    expect(save()).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Discard' })).not.toBeInTheDocument();
+  });
 });
 
 describe('savedMessage', () => {
   it.each([
     [saved, 'Saved to HubSpot: contact #77, note added'],
+    [
+      { ...saved, save: { ...saved.save!, status: 'unchanged' as const, note_reused: true } },
+      'Saved to HubSpot: contact #77, note already on the timeline',
+    ],
     [
       {
         ...saved,
@@ -256,5 +283,47 @@ describe('UploadForm with a handwritten upload', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
 
     expect(await screen.findByText('Discarded: nothing was saved to HubSpot')).toBeInTheDocument();
+  });
+
+  it('offers Try again after a failed review save, prefilled with the last values', async () => {
+    const fetchSpy = mockApi({
+      '/api/openai/status': { status: 200, body: { server_key_available: false } },
+      '/api/uploads': { status: 200, body: failedReview },
+      '/api/uploads/u1/save': { status: 200, body: saved },
+    });
+    render(<UploadForm />);
+    fireEvent.change(screen.getByLabelText(/business card photo/i), {
+      target: { files: [new File(['x'], 'notes.png', { type: 'image/png' })] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+
+    expect(await screen.findByText(/Save failed/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.getByLabelText(/Phone/)).toHaveValue('555-010-2000');
+    fireEvent.click(save());
+
+    expect(await screen.findByRole('status', { name: 'Notification' })).toHaveTextContent(
+      'Saved to HubSpot: contact #77, note added',
+    );
+    const saveCall = fetchSpy.mock.calls.find(([url]) => url === '/api/uploads/u1/save');
+    expect(JSON.parse(String(saveCall?.[1]?.body))).toMatchObject({ phone: '555-010-2000' });
+  });
+
+  it('says a reused note is already on the timeline, not added', async () => {
+    mockApi({
+      '/api/openai/status': { status: 200, body: { server_key_available: false } },
+      '/api/uploads': {
+        status: 200,
+        body: { ...saved, save: { ...saved.save!, status: 'unchanged', note_reused: true } },
+      },
+    });
+    render(<UploadForm />);
+    fireEvent.change(screen.getByLabelText(/business card photo/i), {
+      target: { files: [new File(['x'], 'notes.png', { type: 'image/png' })] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Upload' }));
+
+    expect(await screen.findByText('Note already on the timeline')).toBeInTheDocument();
+    expect(screen.queryByText('Note added to the timeline')).not.toBeInTheDocument();
   });
 });

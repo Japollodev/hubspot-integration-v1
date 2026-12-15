@@ -21,7 +21,7 @@ from PIL import Image
 
 from app.services.extraction import ExtractionError, OpenAIKeyError, get_contact_extractor
 from app.services.extraction.base import ExtractedContact
-from app.services.extraction.image_prep import prepare_for_vision
+from app.services.extraction.image_prep import prepare_for_display, prepare_for_vision
 from app.services.extraction.openai_extractor import (
     SYSTEM_PROMPT,
     USER_PROMPT,
@@ -254,6 +254,26 @@ def test_heic_is_converted_to_jpeg() -> None:
     assert mime == "image/jpeg"
     assert data[:3] == b"\xff\xd8\xff"
     assert pillow_heif.is_supported(out.getvalue())
+
+
+def test_display_copy_leaves_browser_formats_alone() -> None:
+    """5c review #1: the review page shows JPEG/PNG/WebP exactly as stored."""
+    assert prepare_for_display(CLEAR_CARD, "image/png") == (CLEAR_CARD, "image/png")
+
+
+def test_display_copy_turns_large_heic_into_smaller_jpeg() -> None:
+    # (HEIC rotation lives in the container and pillow_heif applies it while decoding.)
+    out = io.BytesIO()
+    Image.new("RGB", (3000, 1000), "white").save(out, format="HEIF")
+    data, mime = prepare_for_display(out.getvalue(), "image/heic")
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(data)) as img:
+        assert img.size == (2048, 683)  # long edge capped at DISPLAY_MAX_PX
+
+
+def test_display_copy_of_undecodable_heic_raises_value_error() -> None:
+    with pytest.raises(ValueError):
+        prepare_for_display(b"\x00\x00\x00\x18ftypheic" + b"junk", "image/heic")
 
 
 def test_large_image_is_downscaled() -> None:

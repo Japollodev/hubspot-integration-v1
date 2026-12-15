@@ -738,6 +738,8 @@ def test_photo_of_unknown_upload_404(db_client: TestClient) -> None:
         ({"email": "grace.hopper@"}, "email", "valid email"),
         ({"email": "  "}, "email", "Enter the email"),
         ({"phone": "555-01"}, "phone", "too few digits"),
+        ({"phone": "555010 x204"}, "phone", "too few digits"),
+        ({"phone": "5550100 ext. 1234567"}, "phone", "unexpected characters"),
         ({"phone": None}, "phone", "Enter the phone"),
         ({"phone": "call me"}, "phone", "unexpected characters"),
         ({"job_title": "x" * 256}, "job_title", "under 255"),
@@ -772,20 +774,21 @@ def test_review_save_needs_the_test_account(db_client: TestClient) -> None:
     assert res.json()["error"]["code"] == "hubspot_unverified"
 
 
+@pytest.mark.parametrize("phone", ["555-010-2000", "555-010-2000 x204", "5550102000 ext. 12"])
 def test_review_save_creates_contact_with_note_and_corrections(
-    db_client: TestClient, clean_db: str
+    db_client: TestClient, clean_db: str, phone: str
 ) -> None:
     seen: list[httpx.Request] = []
     body = upload_handwritten(db_client, seen)
     seen.clear()
 
-    res = db_client.post(f"/api/uploads/{body['id']}/save", json=REVIEWED)
+    res = db_client.post(f"/api/uploads/{body['id']}/save", json={**REVIEWED, "phone": phone})
 
     assert res.status_code == 200
     save = res.json()["save"]
     assert (save["status"], save["contact_id"], save["note_id"]) == ("created", "77", "n1")
     assert save["corrections"] == {
-        "phone": {"extracted": None, "confirmed": "555-010-2000"},
+        "phone": {"extracted": None, "confirmed": phone},
         "notes": {
             "extracted": SAMPLE_HANDWRITTEN.notes,
             "confirmed": "Met at the compilers meetup\nWants a demo <b>in</b> January",
@@ -797,7 +800,7 @@ def test_review_save_creates_contact_with_note_and_corrections(
         "firstname": "Grace",
         "lastname": "Hopper",
         "email": "grace.hopper@example.com",
-        "phone": "555-010-2000",
+        "phone": phone,
     }
     html = json.loads(note.content)["properties"]["hs_note_body"]
     assert html.startswith("<p>Handwritten notes upload</p>")
@@ -850,3 +853,178 @@ def test_discard_does_not_undo_a_saved_contact(db_client: TestClient) -> None:
     res = db_client.post(f"/api/uploads/{body['id']}/discard")
 
     assert res.json()["save"]["status"] == "created"
+
+
+# --- 5c review fixes ---------------------------------------------------------------------
+
+
+def _heic_photo() -> bytes:
+    """A tiny real HEIC (the iPhone default), encoded on the fly."""
+    import io
+
+    import pillow_heif
+    from PIL import Image
+
+    pillow_heif.register_heif_opener()
+    out = io.BytesIO()
+    Image.new("RGB", (40, 30), "red").save(out, format="HEIF")
+    return out.getvalue()
+
+
+def test_heic_photo_is_shown_as_jpeg(db_client: TestClient) -> None:
+    """5c review #1: browsers other than Safari can't show HEIC, so /photo converts it."""
+    import io
+
+    from PIL import Image
+
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, SAMPLE_HANDWRITTEN)
+    use_contacts(db_client, create_flow, [])
+    body = post_file(db_client, _heic_photo(), "IMG_0001.HEIC").json()
+    assert body["content_type"] == "image/heic"  # the original is stored as uploaded
+
+    res = db_client.get(f"/api/uploads/{body['id']}/photo")
+
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "image/jpeg"
+    assert res.headers["cache-control"] == "private, no-store"
+    with Image.open(io.BytesIO(res.content)) as shown:
+        assert (shown.format, shown.size) == ("JPEG", (40, 30))
+
+
+def test_failed_review_save_can_be_tried_again(db_client: TestClient, clean_db: str) -> None:
+    """5c review #2: a HubSpot error on the review save doesn't cost the person their typing."""
+    seen: list[httpx.Request] = []
+    body = upload_handwritten(db_client, seen)
+    attempts = {"create": 0}
+
+    def flaky_create(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return hubspot_contact_not_found()
+        attempts["create"] += 1
+        if attempts["create"] == 1:
+            return httpx.Response(503, json={"message": "try later"})
+        return httpx.Response(201, json={"id": "77", "properties": {"email": "x"}})
+
+    use_contacts(db_client, flaky_create, seen)
+    seen.clear()
+
+    failed = db_client.post(f"/api/uploads/{body['id']}/save", json=REVIEWED).json()["save"]
+    assert failed["status"] == "failed"
+    assert note_calls(seen) == []  # no note for a contact that wasn't written
+
+    # Discard must not relabel a failed save: Step 8 finds possible half-done writes by status.
+    discarded = db_client.post(f"/api/uploads/{body['id']}/discard").json()["save"]
+    assert discarded["status"] == "failed"
+
+    retried = db_client.post(f"/api/uploads/{body['id']}/save", json=REVIEWED).json()["save"]
+    assert (retried["status"], retried["contact_id"], retried["note_id"]) == ("created", "77", "n1")
+    assert attempts["create"] == 2
+    assert len(note_calls(seen)) == 1
+    assert fetch_save(clean_db, body["id"])["status"] == "created"
+
+    # And once it has saved, a further POST writes nothing.
+    seen.clear()
+    again = db_client.post(f"/api/uploads/{body['id']}/save", json=REVIEWED).json()["save"]
+    assert again == retried
+    assert seen == []
+
+
+def test_retry_keeps_corrected_email_after_timeout(db_client: TestClient) -> None:
+    seen: list[httpx.Request] = []
+    body = upload_handwritten(db_client, seen)
+    url = f"/api/uploads/{body['id']}/save"
+    corrected = {**REVIEWED, "email": "corrected@example.com"}
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return hubspot_contact_not_found()
+        raise httpx.ReadTimeout("lost response", request=request)
+
+    use_contacts(db_client, timeout, seen)
+    failed = db_client.post(url, json=corrected).json()["save"]
+    assert failed["status"] == "failed"
+    seen.clear()
+    assert db_client.post(url, json=REVIEWED).status_code == 422
+    assert seen == []
+    assert db_client.get(f"/api/uploads/{body['id']}").json()["save"] == failed
+
+
+def test_failed_business_card_save_is_not_reopened_for_review(db_client: TestClient) -> None:
+    """Only handwritten uploads go through the review page in 5c (Step 7 adds the rest)."""
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, CLEAR_CARD)
+    seen: list[httpx.Request] = []
+    use_contacts(db_client, lambda _: httpx.Response(503, json={}), seen)
+    body = post_file(db_client, JPEG).json()
+    assert body["save"]["status"] == "failed"
+    seen.clear()
+
+    res = db_client.post(f"/api/uploads/{body['id']}/save", json=REVIEWED)
+
+    assert res.json()["save"]["status"] == "failed"
+    assert seen == []
+
+
+def test_repeat_upload_says_its_note_was_reused(db_client: TestClient, clean_db: str) -> None:
+    """5c review #3: the second upload of a photo points at the first note; it adds none."""
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, CLEAR_CARD)
+    created = {"done": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            created["done"] = True
+            return httpx.Response(201, json={"id": "77", "properties": {"email": "x"}})
+        if not created["done"]:
+            return hubspot_contact_not_found()
+        props = {
+            "email": SAMPLE_VALUES["email"],
+            "firstname": "Ada",
+            "lastname": "Lovelace",
+            "phone": SAMPLE_VALUES["phone"],
+            "jobtitle": SAMPLE_VALUES["job_title"],
+            "website": SAMPLE_VALUES["website"],
+        }
+        return httpx.Response(200, json={"id": "77", "properties": props})
+
+    use_contacts(db_client, handler, [])
+
+    first = post_file(db_client, JPEG).json()
+    second = post_file(db_client, JPEG).json()
+
+    assert (first["save"]["note_id"], first["save"]["note_reused"]) == ("n1", False)
+    assert (second["save"]["note_id"], second["save"]["note_reused"]) == ("n1", True)
+    assert fetch_save(clean_db, second["id"])["note_reused"] is True
+    assert db_client.get(f"/api/uploads/{second['id']}").json()["save"] == second["save"]
+
+
+def test_review_note_is_dated_with_the_upload_time(db_client: TestClient, clean_db: str) -> None:
+    """5c review #3: "Uploaded …" is when the photo came in, not when it was reviewed."""
+    seen: list[httpx.Request] = []
+    body = upload_handwritten(db_client, seen)
+    # Pretend the photo was uploaded days before the review.
+    _execute(
+        clean_db,
+        "UPDATE uploads SET created_at = '2026-12-01 09:30:00+00' WHERE id = $1::uuid",
+        body["id"],
+    )
+    seen.clear()
+
+    db_client.post(f"/api/uploads/{body['id']}/save", json=REVIEWED)
+
+    (note,) = note_calls(seen)
+    props = json.loads(note.content)["properties"]
+    assert "<p>Uploaded 2026-12-01 09:30 UTC</p>" in props["hs_note_body"]
+    assert not props["hs_timestamp"].startswith("2026-12-01")  # the timeline entry is the save
+
+
+def _execute(database_url: str, sql: str, upload_id: str) -> None:
+    async def _q() -> None:
+        conn = await asyncpg.connect(asyncpg_dsn(database_url))
+        try:
+            await conn.execute(sql, upload_id)
+        finally:
+            await conn.close()
+
+    asyncio.run(_q())

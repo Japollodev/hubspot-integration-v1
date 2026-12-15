@@ -22,6 +22,7 @@ from app.services.hubspot.contacts import FIELD_TO_PROPERTY
 MATCH_KEY = "email"
 
 _NON_DIGITS = re.compile(r"\D")
+_PHONE_EXTENSION = re.compile(r"(?:x|ext\.?) *[0-9]{1,6}$", re.IGNORECASE)
 _URL_SCHEME = re.compile(r"^https?://")
 
 
@@ -33,11 +34,16 @@ class MergePlan:
     conflicts: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
+def phone_base(value: str) -> str:
+    """Ignore a trailing extension for validation and comparison only."""
+    return _PHONE_EXTENSION.sub("", value.rstrip(" ")).rstrip(" ")
+
+
 def normalize_for_compare(name: str, value: str) -> str:
     """Comparison key for one field. Two values with the same key are "the same"."""
     if name == "phone":
         # "+1 (555) 010-2000" == "15550102000"
-        return _NON_DIGITS.sub("", value)
+        return _NON_DIGITS.sub("", phone_base(value))
     if name == "website":
         # "https://www.Example.com/" == "example.com"
         key = _URL_SCHEME.sub("", value.strip().casefold())

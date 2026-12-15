@@ -28,6 +28,8 @@ def test_fill_writes_the_extracted_value_not_the_normalized_one() -> None:
         ("last_name", "lastname", "LOVELACE", "Lovelace"),
         ("job_title", "jobtitle", "Head of Engineering", "head of engineering"),
         ("phone", "phone", "+1 (555) 010-2000", "15550102000"),
+        ("phone", "phone", "555-010-2000 x204", "555 010 2000"),
+        ("phone", "phone", "555-010-2000 EXT. 204", "5550102000 ext204"),
         ("phone", "phone", "555.010.2000", "555 010 2000"),
         ("website", "website", "https://www.Example.com/", "example.com"),
         ("website", "website", "www.example.com", "http://example.com"),

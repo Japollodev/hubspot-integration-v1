@@ -27,16 +27,25 @@ const FIELDS: { name: ContactFieldName; label: string; type?: string; required?:
   { name: 'website', label: 'Website' },
 ];
 
+/**
+ * The extracted values, with any corrections from an earlier attempt on top, so trying again
+ * after a failed save doesn't mean retyping (the server keeps them in `save.corrections`).
+ */
 function initialValues(upload: UploadResponse): ReviewValues {
   const c = upload.contact;
+  const corrected = upload.save?.corrections ?? {};
+  const pick = (name: ReviewFieldName, extracted: string | null | undefined) => {
+    const fix = corrected[name];
+    return (fix ? fix.confirmed : extracted) ?? '';
+  };
   return {
-    first_name: c?.first_name ?? '',
-    last_name: c?.last_name ?? '',
-    email: c?.email ?? '',
-    phone: c?.phone ?? '',
-    job_title: c?.job_title ?? '',
-    website: c?.website ?? '',
-    notes: c?.notes ?? '',
+    first_name: pick('first_name', c?.first_name),
+    last_name: pick('last_name', c?.last_name),
+    email: pick('email', c?.email),
+    phone: pick('phone', c?.phone),
+    job_title: pick('job_title', c?.job_title),
+    website: pick('website', c?.website),
+    notes: pick('notes', c?.notes),
   };
 }
 
@@ -62,6 +71,9 @@ export function ReviewUpload({
   const evidence = upload.contact?.evidence ?? {};
   const missingRequired = !values.email.trim() || !values.phone.trim();
   const kind = upload.contact?.source_kind;
+  // Back here after a failed save: Discard is hidden, because the failed attempt may have
+  // reached HubSpot and Step 8 finds those by their `failed` status.
+  const retry = upload.save?.status === 'failed';
 
   function set(name: ReviewFieldName, value: string) {
     setValues((v) => ({ ...v, [name]: value }));
@@ -110,12 +122,18 @@ export function ReviewUpload({
       <p className="text-xs text-slate-600">
         Check each field against the photo. Nothing is written to HubSpot until you save.
       </p>
+      {retry && (
+        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          The last save failed{upload.save?.reason ? `: ${upload.save.reason}` : ''}. The email is
+          locked because HubSpot may have received the previous save.
+        </p>
+      )}
 
       <div className="grid gap-6 md:grid-cols-2">
         <img
           src={uploadPhotoUrl(upload.id)}
           alt="Uploaded photo"
-          className="max-h-[32rem] w-full rounded-md border border-slate-200 object-contain"
+          className="max-h-128 w-full rounded-md border border-slate-200 object-contain"
         />
 
         <form onSubmit={onSubmit} noValidate className="space-y-3">
@@ -137,6 +155,7 @@ export function ReviewUpload({
                   type={type ?? 'text'}
                   value={values[name]}
                   onChange={(e) => set(name, e.target.value)}
+                  readOnly={retry && name === 'email'}
                   disabled={busy}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={
@@ -207,14 +226,16 @@ export function ReviewUpload({
             >
               {busy ? 'Saving…' : 'Save to HubSpot'}
             </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void run((signal) => discardUpload(upload.id, signal))}
-              className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-50"
-            >
-              Discard
-            </button>
+            {!retry && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void run((signal) => discardUpload(upload.id, signal))}
+                className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-50"
+              >
+                Discard
+              </button>
+            )}
             <button
               type="button"
               disabled={busy}

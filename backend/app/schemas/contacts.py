@@ -43,6 +43,8 @@ class ContactSaveResult(BaseModel):
     filled_fields: list[str] = []
     conflicts: dict[str, FieldConflict] = {}
     note_id: str | None = None
+    # True when note_id is an earlier upload's note (same photo): this save added no note.
+    note_reused: bool = False
     reason: str | None = None
     corrections: dict[str, FieldCorrection] = {}
 

@@ -31,6 +31,7 @@ const result: UploadResponse = {
     filled_fields: [],
     conflicts: {},
     note_id: null,
+    note_reused: false,
     reason: null,
     corrections: {},
   },

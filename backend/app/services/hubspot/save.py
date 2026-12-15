@@ -30,7 +30,7 @@ from app.services.extraction import ExtractedContact
 from app.services.extraction.base import OPTIONAL_FIELDS
 from app.services.hubspot.contacts import FIELD_TO_PROPERTY, HubSpotContact, HubSpotContactsClient
 from app.services.hubspot.email import normalize_email
-from app.services.hubspot.merge import plan_merge
+from app.services.hubspot.merge import phone_base, plan_merge
 from app.services.hubspot.notes import HubSpotNotesClient
 from app.services.hubspot_files import HubSpotError
 
@@ -61,6 +61,9 @@ class SaveOutcome:
     filled_fields: list[str] = field(default_factory=list)
     conflicts: dict[str, dict[str, str]] = field(default_factory=dict)
     note_id: str | None = None
+    # True when `note_id` is an earlier upload's note (same photo, same contact): no note was
+    # added by this save.
+    note_reused: bool = False
     reason: str | None = None
 
 
@@ -96,9 +99,10 @@ def value_problem(name: str, value: str) -> str | None:
     if any(unicodedata.category(ch) == "Cc" for ch in value):
         return f"{_label(name)} contains control characters"
     if name == "phone":
-        if not _PHONE_CHARS.match(value):
+        base = phone_base(value)
+        if not _PHONE_CHARS.fullmatch(base):
             return "phone has unexpected characters"
-        if sum(ch.isdigit() for ch in value) < MIN_PHONE_DIGITS:
+        if sum(ch.isdigit() for ch in base) < MIN_PHONE_DIGITS:
             return "phone has too few digits"
     return None
 
@@ -210,7 +214,8 @@ async def _add_note(
         return outcome
     reused = note.existing.get(outcome.contact_id)
     if reused is not None:
-        return replace(outcome, note_id=reused)  # same photo, same contact: no second note
+        # Same photo, same contact: no second note.
+        return replace(outcome, note_id=reused, note_reused=True)
     if notes is None:
         return _with_reason(outcome, "note not saved: no HubSpot token")
     try:
