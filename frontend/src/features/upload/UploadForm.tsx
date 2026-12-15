@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ApiError,
   getOpenAIStatus,
@@ -17,7 +17,10 @@ import {
   PROVIDER_LABELS,
   type StoredKey,
 } from '../../lib/openaiKey';
+import { Toast } from '../../components/Toast';
 import { OpenAIKeyForm } from '../openai/OpenAIKeyForm';
+import { savedMessage } from '../review/messages';
+import { ReviewUpload } from '../review/ReviewUpload';
 import { ContactCard } from './ContactCard';
 
 /** Keep in sync with MAX_UPLOAD_MB on the server; the server check is authoritative. */
@@ -41,6 +44,10 @@ export function UploadForm() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [state, setState] = useState<State>({ kind: 'idle' });
+  // Step 5c: the review page for an upload that is held for a person to confirm.
+  const [reviewing, setReviewing] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const closeToast = useCallback(() => setToast(null), []);
   const abortRef = useRef<AbortController | null>(null);
   const previewRef = useRef<string | null>(null);
 
@@ -89,8 +96,15 @@ export function UploadForm() {
     setPreviewUrl(previewRef.current);
   }
 
+  function onReviewed(result: UploadResponse) {
+    setState({ kind: 'done', result });
+    setReviewing(false);
+    setToast(savedMessage(result));
+  }
+
   function onFileChange(selected: File | null) {
     setState({ kind: 'idle' });
+    setReviewing(false);
     if (selected && selected.size > MAX_UPLOAD_BYTES) {
       setFile(null);
       replacePreview(null);
@@ -111,6 +125,7 @@ export function UploadForm() {
     const controller = new AbortController();
     abortRef.current = controller;
     setState({ kind: 'uploading' });
+    setReviewing(false);
     try {
       const result = await uploadPhoto(file, controller.signal, apiKey);
       setState({ kind: 'done', result });
@@ -190,7 +205,18 @@ export function UploadForm() {
         </p>
       )}
 
-      {state.kind === 'done' && <UploadResult result={state.result} />}
+      {state.kind === 'done' &&
+        (reviewing ? (
+          <ReviewUpload
+            upload={state.result}
+            onDone={onReviewed}
+            onCancel={() => setReviewing(false)}
+          />
+        ) : (
+          <UploadResult result={state.result} onReview={() => setReviewing(true)} />
+        ))}
+
+      {toast && <Toast message={toast} onClose={closeToast} />}
     </section>
   );
 }
@@ -234,7 +260,11 @@ function KeyStatus({
   );
 }
 
-function UploadResult({ result }: { result: UploadResponse }) {
+/** Handwritten notes are never saved automatically: they wait for the review page. */
+const awaitsReview = (result: UploadResponse) =>
+  result.save?.status === 'needs_review' && result.contact?.source_kind === 'handwritten_notes';
+
+function UploadResult({ result, onReview }: { result: UploadResponse; onReview: () => void }) {
   const hs = hubspotLabel[result.hubspot.status];
   return (
     <div
@@ -278,7 +308,11 @@ function UploadResult({ result }: { result: UploadResponse }) {
           <>
             <dt className="text-slate-500">HubSpot save</dt>
             <dd>
-              <SaveOutcome save={result.save} />
+              {awaitsReview(result) ? (
+                <ReviewPrompt onReview={onReview} />
+              ) : (
+                <SaveOutcome save={result.save} />
+              )}
             </dd>
           </>
         )}
@@ -330,10 +364,29 @@ function ContactLink({ save, label }: { save: ContactSaveResult; label: string }
 
 const fieldLabel = (name: string) => name.replace(/_/g, ' ');
 
+function ReviewPrompt({ onReview }: { onReview: () => void }) {
+  return (
+    <div className="space-y-1">
+      <p className="text-amber-800">
+        Review before saving: handwritten details are confirmed by a person, nothing was written
+        yet.
+      </p>
+      <button
+        type="button"
+        onClick={onReview}
+        className="rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+      >
+        Review before saving
+      </button>
+    </div>
+  );
+}
+
 function SaveOutcome({ save }: { save: ContactSaveResult }) {
   return (
     <>
       <SaveStatus save={save} />
+      {save.note_id && <p className="mt-1 text-xs text-slate-600">Note added to the timeline</p>}
       <SaveConflicts conflicts={save.conflicts} />
     </>
   );
@@ -372,6 +425,8 @@ function SaveStatus({ save }: { save: ContactSaveResult }) {
       return <span className="text-slate-700">{`Not saved${reason}`}</span>;
     case 'failed':
       return <span className="text-amber-800">{`Save failed${reason}`}</span>;
+    case 'skipped':
+      return <span className="text-slate-700">Discarded: nothing was saved to HubSpot</span>;
   }
 }
 

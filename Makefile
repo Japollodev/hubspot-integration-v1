@@ -54,8 +54,8 @@ test-live: ## Step 3 live extraction tests against real OpenAI (needs OPENAI_API
 test-live-openrouter: ## Step 3 live extraction via OpenRouter (needs OPENROUTER_API_KEY)
 	cd $(BACKEND) && uv run pytest -m live -v tests/test_extraction_openrouter_live.py
 
-test-live-hubspot: ## Step 4 live contact lookups against a HubSpot test account
-	cd $(BACKEND) && uv run pytest -m live -v tests/test_hubspot_live.py
+test-live-hubspot: ## Steps 4-5 live lookups and saves against the HubSpot TEST account
+	cd $(BACKEND) && uv run pytest -m live -v tests/test_hubspot_live.py tests/test_hubspot_save_live.py
 
 check: lint typecheck test ## Everything CI runs
 

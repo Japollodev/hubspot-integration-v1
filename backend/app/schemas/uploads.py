@@ -38,6 +38,9 @@ class ContactFields(BaseModel):
     phone: str | None = None
     job_title: str | None = None
     website: str | None = None
+    # Step 5c. None on uploads from before 5c.
+    source_kind: Literal["business_card", "handwritten_notes", "unknown"] | None = None
+    notes: str | None = None
     evidence: dict[str, FieldEvidenceOut] = Field(default_factory=dict)
 
 

@@ -1,14 +1,18 @@
 import asyncio
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 from app.db.models import ContactSaveStatus
 from app.services.extraction import ExtractedContact, FieldEvidence
+from app.services.extraction.sample import SAMPLE_HANDWRITTEN
 from app.services.hubspot.contacts import HubSpotContactsClient
+from app.services.hubspot.notes import NOTES_PATH, HubSpotNotesClient
 from app.services.hubspot.save import (
+    NoteRequest,
     SaveOutcome,
     contact_properties,
     review_reasons,
@@ -24,6 +28,7 @@ ADA = ExtractedContact(
     email=" Ada.Lovelace@Example.com ",
     phone="+1 555 0100",
     job_title=None,
+    source_kind="business_card",
     evidence={
         "first_name": FieldEvidence("clear", "Ada"),
         "last_name": FieldEvidence("clear", "Lovelace"),
@@ -35,9 +40,10 @@ ADA = ExtractedContact(
 
 
 def clear(**values: str) -> ExtractedContact:
-    """A contact where every given value was read clearly."""
+    """A business card where every given value was read clearly."""
     return ExtractedContact(
         **values,
+        source_kind="business_card",
         evidence={name: FieldEvidence("clear", value) for name, value in values.items()},
     )
 
@@ -47,7 +53,12 @@ def contact_json(contact_id: str = "42", **props: str | None) -> dict[str, objec
 
 
 def run_save(
-    handler: Handler | None, contact: ExtractedContact = ADA, *, verified: bool = True
+    handler: Handler | None,
+    contact: ExtractedContact = ADA,
+    *,
+    verified: bool = True,
+    note: NoteRequest | None = None,
+    reviewed: bool = False,
 ) -> tuple[SaveOutcome, list[httpx.Request]]:
     seen: list[httpx.Request] = []
 
@@ -61,7 +72,10 @@ def run_save(
             base_url="https://api.hubapi.test", transport=httpx.MockTransport(recording)
         ) as http:
             client = None if handler is None else HubSpotContactsClient(http, token="t")  # noqa: S106
-            return await save_contact(client, contact, verified=verified)
+            notes = None if handler is None else HubSpotNotesClient(http, token="t")  # noqa: S106
+            return await save_contact(
+                client, contact, verified=verified, notes=notes, note=note, reviewed=reviewed
+            )
 
     return asyncio.run(run()), seen
 
@@ -299,6 +313,7 @@ def test_transport_error_during_create_is_failed() -> None:
 
 def test_unclear_website_is_left_blank_not_held_for_review() -> None:
     contact = ExtractedContact(
+        source_kind="business_card",
         email="ada@example.com",
         website=None,
         evidence={
@@ -316,6 +331,7 @@ def test_website_is_written_when_present() -> None:
 
 def test_unclear_website_value_is_held() -> None:
     contact = ExtractedContact(
+        source_kind="business_card",
         email="ada@example.com",
         website="www.exa?ple.com",
         evidence={
@@ -342,6 +358,7 @@ def test_value_without_evidence_needs_review() -> None:
 
 def test_value_with_absent_evidence_needs_review() -> None:
     contact = ExtractedContact(
+        source_kind="business_card",
         email="ada@example.com",
         phone="+1 555 0100",
         evidence={
@@ -396,3 +413,161 @@ def test_unexpected_error_is_failed_not_raised(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(HubSpotContactsClient, "find_by_email", boom)
     outcome, _ = run_save(lambda _: httpx.Response(200, json=contact_json()))
     assert outcome == SaveOutcome(ContactSaveStatus.FAILED, reason="unexpected error while saving")
+
+
+# --- 5c: notes and handwritten uploads ---------------------------------------------------------
+
+NOTE = NoteRequest(
+    body_html="<p>Business card upload</p>", timestamp=datetime(2026, 12, 14, tzinfo=UTC)
+)
+
+
+def create_then_note(request: httpx.Request) -> httpx.Response:
+    if request.url.path == NOTES_PATH:
+        return httpx.Response(201, json={"id": "n1"})
+    if request.method == "GET":
+        return hubspot_contact_not_found()
+    return httpx.Response(201, json=contact_json("77"))
+
+
+def test_note_is_added_after_create() -> None:
+    outcome, seen = run_save(create_then_note, note=NOTE)
+    assert outcome == SaveOutcome(ContactSaveStatus.CREATED, contact_id="77", note_id="n1")
+    note_request = seen[-1]
+    assert note_request.url.path == NOTES_PATH
+    body = json.loads(note_request.content)
+    assert body["associations"][0]["to"] == {"id": "77"}
+    assert body["associations"][0]["types"][0]["associationTypeId"] == 202
+    assert body["properties"]["hs_note_body"] == "<p>Business card upload</p>"
+
+
+def test_note_is_added_when_unchanged() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == NOTES_PATH:
+            return httpx.Response(201, json={"id": "n2"})
+        return httpx.Response(
+            200, json=contact_json(firstname="Ada", lastname="Lovelace", phone="+1 555 0100")
+        )
+
+    outcome, _ = run_save(handler, note=NOTE)
+    assert (outcome.status, outcome.note_id) == (ContactSaveStatus.UNCHANGED, "n2")
+
+
+def test_same_photo_reuses_its_note() -> None:
+    """A repeat upload of the same bytes: same contact, no second note."""
+    repeat = NoteRequest(NOTE.body_html, NOTE.timestamp, existing={"42": "n-first"})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path != NOTES_PATH, "must not add a second note"
+        return httpx.Response(
+            200, json=contact_json(firstname="Ada", lastname="Lovelace", phone="+1 555 0100")
+        )
+
+    outcome, _ = run_save(handler, note=repeat)
+    assert (outcome.status, outcome.contact_id, outcome.note_id) == (
+        ContactSaveStatus.UNCHANGED,
+        "42",
+        "n-first",
+    )
+
+
+def test_note_for_another_contact_is_not_reused() -> None:
+    other = NoteRequest(NOTE.body_html, NOTE.timestamp, existing={"999": "n-other"})
+    outcome, _ = run_save(create_then_note, note=other)
+    assert outcome.note_id == "n1"
+
+
+def test_note_failure_keeps_the_contact_status() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == NOTES_PATH:
+            return httpx.Response(403, json={})
+        return create_then_note(request)
+
+    outcome, _ = run_save(handler, note=NOTE)
+    assert outcome.status == ContactSaveStatus.CREATED
+    assert outcome.contact_id == "77"
+    assert outcome.note_id is None
+    assert (outcome.reason or "").startswith("note not saved: HubSpot returned 403")
+
+
+def test_note_failure_reason_is_added_to_conflicts() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == NOTES_PATH:
+            return httpx.Response(500, json={})
+        return httpx.Response(
+            200, json=contact_json(firstname="Augusta", lastname="Lovelace", phone="+1 555 0100")
+        )
+
+    outcome, _ = run_save(handler, note=NOTE)
+    assert outcome.status == ContactSaveStatus.UNCHANGED
+    assert outcome.reason is not None
+    assert "not changed: first name" in outcome.reason
+    assert "; note not saved" in outcome.reason
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_no_note_when_nothing_was_written(verified: bool) -> None:
+    contact = ADA if not verified else ExtractedContact(email="ada@example.com")
+    outcome, seen = run_save(create_then_note, contact, verified=verified, note=NOTE)
+    assert outcome.status in (ContactSaveStatus.NEEDS_REVIEW, ContactSaveStatus.BLOCKED)
+    assert outcome.note_id is None
+    assert seen == []
+
+
+def test_failed_save_adds_no_note() -> None:
+    outcome, seen = run_save(lambda _: httpx.Response(500), note=NOTE)
+    assert outcome.status == ContactSaveStatus.FAILED
+    assert all(r.url.path != NOTES_PATH for r in seen)
+
+
+def test_handwritten_upload_needs_review_without_any_call() -> None:
+    clear_handwriting = ExtractedContact(
+        email="grace@example.com",
+        source_kind="handwritten_notes",
+        evidence={"email": FieldEvidence("clear", "grace@example.com")},
+    )
+    assert review_reasons(clear_handwriting) == ["handwritten notes are reviewed before saving"]
+    outcome, seen = run_save(create_then_note, clear_handwriting, note=NOTE)
+    assert outcome.status == ContactSaveStatus.NEEDS_REVIEW
+    assert seen == []
+
+
+def test_unknown_upload_kind_needs_review() -> None:
+    contact = ExtractedContact(
+        email="ada@example.com", evidence={"email": FieldEvidence("clear", "ada@example.com")}
+    )
+    assert review_reasons(contact) == ["upload is not recognized as a business card"]
+
+
+def test_reviewed_handwritten_upload_is_saved() -> None:
+    confirmed = ExtractedContact(
+        email="grace@example.com",
+        phone="+1 555 010 2000",
+        source_kind="handwritten_notes",
+        evidence={
+            "email": FieldEvidence("clear", "grace@example.com"),
+            "phone": FieldEvidence("clear", "+1 555 010 2000"),
+        },
+    )
+    assert review_reasons(confirmed, reviewed=True) == []
+    outcome, _ = run_save(create_then_note, confirmed, note=NOTE, reviewed=True)
+    assert outcome.status == ContactSaveStatus.CREATED
+
+
+def test_reviewed_still_checks_values() -> None:
+    confirmed = ExtractedContact(
+        email="grace@example.com",
+        phone="555-01",
+        source_kind="handwritten_notes",
+        evidence={
+            "email": FieldEvidence("clear", "grace@example.com"),
+            "phone": FieldEvidence("clear", "555-01"),
+        },
+    )
+    assert review_reasons(confirmed, reviewed=True) == ["phone has too few digits"]
+
+
+def test_unclear_notes_evidence_is_not_a_contact_field_reason() -> None:
+    reasons = review_reasons(SAMPLE_HANDWRITTEN)
+    assert "phone is partial" in reasons
+    assert not any(r.startswith("notes") for r in reasons)

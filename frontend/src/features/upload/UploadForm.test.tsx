@@ -32,6 +32,7 @@ const result: UploadResponse = {
     conflicts: {},
     note_id: null,
     reason: null,
+    corrections: {},
   },
   contact: {
     extractor: 'sample',
@@ -46,6 +47,8 @@ const result: UploadResponse = {
     phone: '+1 555 0100',
     job_title: 'Head of Engineering',
     website: 'www.example.com',
+    source_kind: 'business_card',
+    notes: null,
   },
 };
 

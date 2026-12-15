@@ -38,6 +38,7 @@ class ContactSaveStatus(StrEnum):
     NEEDS_REVIEW = "needs_review"  # not a clear case: nothing written, a person must confirm
     BLOCKED = "blocked"  # writes disabled (no token / test account not confirmed)
     FAILED = "failed"  # HubSpot error; the outcome of a create may be unknown (Step 8)
+    SKIPPED = "skipped"  # the user discarded it on the review page: nothing written (Step 5c)
 
 
 class ExtractionStatus(StrEnum):
@@ -92,6 +93,10 @@ class ContactExtraction(Base):
     phone: Mapped[str | None] = mapped_column(String(64))
     job_title: Mapped[str | None] = mapped_column(String(255))
     website: Mapped[str | None] = mapped_column(String(255))
+    # Step 5c. "business_card" | "handwritten_notes" | "unknown"; NULL on rows from before 5c.
+    source_kind: Mapped[str | None] = mapped_column(String(32))
+    # Handwritten notes transcribed verbatim, one point per line. NULL for business cards.
+    notes: Mapped[str | None] = mapped_column(Text)
 
     status: Mapped[ExtractionStatus] = mapped_column(
         Enum(
@@ -155,6 +160,9 @@ class ContactSave(Base):
     hubspot_note_id: Mapped[str | None] = mapped_column(String(64))
     # Why it was held, blocked or failed. Safe to show; never contains secrets.
     reason: Mapped[str | None] = mapped_column(Text)
+    # {field: {"extracted": str | None, "confirmed": str | None}} for each value the user changed
+    # on the review page (Step 5c). Kept for Step 6's PDF and audits.
+    corrections: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

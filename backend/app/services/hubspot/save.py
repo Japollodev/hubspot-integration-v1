@@ -2,7 +2,8 @@
 
 5a: create a contact when there is no match.
 5b: on a match, fill fields that are blank in HubSpot and hold conflicts for review (merge.py).
-5c adds the timeline note.
+5c: every write also adds one timeline note (notes.py). Handwritten notes are never written
+    automatically; a person confirms them on the review page first (`reviewed=True`).
 
 Rules that keep writes safe:
 - Only a CLEAR case is written automatically. Anything uncertain is held as `needs_review`.
@@ -20,7 +21,9 @@ Rules that keep writes safe:
 import logging
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 from app.db.models import ContactSaveStatus
 from app.services.extraction import ExtractedContact
@@ -28,6 +31,7 @@ from app.services.extraction.base import OPTIONAL_FIELDS
 from app.services.hubspot.contacts import FIELD_TO_PROPERTY, HubSpotContact, HubSpotContactsClient
 from app.services.hubspot.email import normalize_email
 from app.services.hubspot.merge import plan_merge
+from app.services.hubspot.notes import HubSpotNotesClient
 from app.services.hubspot_files import HubSpotError
 
 logger = logging.getLogger(__name__)
@@ -60,11 +64,28 @@ class SaveOutcome:
     reason: str | None = None
 
 
+# Outcomes where a contact was written or confirmed, so a timeline note belongs on it.
+NOTE_STATUSES = frozenset(
+    {ContactSaveStatus.CREATED, ContactSaveStatus.UPDATED, ContactSaveStatus.UNCHANGED}
+)
+
+
+@dataclass(frozen=True)
+class NoteRequest:
+    """The note to add after a successful save (Step 5c)."""
+
+    body_html: str
+    timestamp: datetime
+    # contact ID -> note ID already saved for an earlier upload of the SAME photo (sha256).
+    # A repeat upload reuses that note instead of adding a second one.
+    existing: Mapping[str, str] = field(default_factory=dict)
+
+
 def _label(name: str) -> str:
     return name.replace("_", " ")
 
 
-def _value_problem(name: str, value: str) -> str | None:
+def value_problem(name: str, value: str) -> str | None:
     """Why a non-blank value is not safe to write as-is (None = fine).
 
     Card text is untrusted input. Values that don't look like the field are held for a human,
@@ -82,8 +103,12 @@ def _value_problem(name: str, value: str) -> str | None:
     return None
 
 
-def review_reasons(contact: ExtractedContact) -> list[str]:
+def review_reasons(contact: ExtractedContact, *, reviewed: bool = False) -> list[str]:
     """Why this extraction is NOT a clear case. Empty list = safe to write automatically.
+
+    Only a business card can be a clear case. Handwritten notes are where misreads happen, so
+    they always need a person; `reviewed=True` means a person confirmed the values on the
+    review page (Step 5c), which lifts that rule but not the value checks below.
 
     Allowlist: every non-blank value must have evidence saying it was read `clear`. A value
     with no evidence (e.g. an extractor that keeps none) is not trusted.
@@ -93,12 +118,18 @@ def review_reasons(contact: ExtractedContact) -> list[str]:
     misread email would create the wrong contact.
     """
     reasons: list[str] = []
+    if not reviewed and contact.source_kind != "business_card":
+        reasons.append(
+            "handwritten notes are reviewed before saving"
+            if contact.source_kind == "handwritten_notes"
+            else "upload is not recognized as a business card"
+        )
     if normalize_email(contact.email) is None:
         reasons.append("email missing or invalid")
 
     # On the card but unclear (the value itself was blanked by extraction).
     for name, evidence in sorted(contact.evidence.items()):
-        if name in OPTIONAL_FIELDS:
+        if name in OPTIONAL_FIELDS or name not in FIELD_TO_PROPERTY:
             continue  # an unclear website is just left blank (extraction already blanked it)
         if evidence.legibility in UNCERTAIN:
             reasons.append(f"{_label(name)} is {evidence.legibility}")
@@ -116,7 +147,7 @@ def review_reasons(contact: ExtractedContact) -> list[str]:
             reason = f"{_label(name)} is {seen.legibility}"
             if reason not in reasons:
                 reasons.append(reason)
-        problem = _value_problem(name, value.strip())
+        problem = value_problem(name, value.strip())
         if problem is not None:
             reasons.append(problem)
     return reasons
@@ -171,14 +202,47 @@ async def _merge_into(
     )
 
 
+async def _add_note(
+    notes: HubSpotNotesClient | None, outcome: SaveOutcome, note: NoteRequest | None
+) -> SaveOutcome:
+    """One note per save. A note failure never undoes the contact write."""
+    if note is None or outcome.status not in NOTE_STATUSES or outcome.contact_id is None:
+        return outcome
+    reused = note.existing.get(outcome.contact_id)
+    if reused is not None:
+        return replace(outcome, note_id=reused)  # same photo, same contact: no second note
+    if notes is None:
+        return _with_reason(outcome, "note not saved: no HubSpot token")
+    try:
+        note_id = await notes.create_note(outcome.contact_id, note.body_html, note.timestamp)
+    except HubSpotError as exc:
+        return _with_reason(outcome, f"note not saved: {exc}")
+    except Exception:
+        logger.exception("Unexpected error while adding the HubSpot note")
+        return _with_reason(outcome, "note not saved: unexpected error")
+    return replace(outcome, note_id=note_id)
+
+
+def _with_reason(outcome: SaveOutcome, extra: str) -> SaveOutcome:
+    reason = f"{outcome.reason}; {extra}" if outcome.reason else extra
+    return replace(outcome, reason=reason)
+
+
 async def save_contact(
     client: HubSpotContactsClient | None,
     contact: ExtractedContact,
     *,
     verified: bool,
+    notes: HubSpotNotesClient | None = None,
+    note: NoteRequest | None = None,
+    reviewed: bool = False,
 ) -> SaveOutcome:
+    """Write one contact (create, or fill blanks) and add its timeline note. Never raises.
+
+    `reviewed=True`: a person confirmed these values on the review page (Step 5c).
+    """
     try:
-        return await _save_contact(client, contact, verified=verified)
+        outcome = await _save_contact(client, contact, verified=verified, reviewed=reviewed)
     except HubSpotError as exc:
         return SaveOutcome(ContactSaveStatus.FAILED, reason=str(exc))
     except Exception:
@@ -186,6 +250,7 @@ async def save_contact(
         # 500 and no row (a write may already have happened; Step 8 retries rely on the row).
         logger.exception("Unexpected error while saving contact to HubSpot")
         return SaveOutcome(ContactSaveStatus.FAILED, reason="unexpected error while saving")
+    return await _add_note(notes, outcome, note)
 
 
 async def _save_contact(
@@ -193,9 +258,10 @@ async def _save_contact(
     contact: ExtractedContact,
     *,
     verified: bool,
+    reviewed: bool = False,
 ) -> SaveOutcome:
     # 1. Uncertain extractions are never written automatically, whatever the account.
-    reasons = review_reasons(contact)
+    reasons = review_reasons(contact, reviewed=reviewed)
     if reasons:
         return SaveOutcome(ContactSaveStatus.NEEDS_REVIEW, reason="; ".join(reasons))
 

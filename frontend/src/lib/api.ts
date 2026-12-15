@@ -73,6 +73,9 @@ export interface FieldEvidence {
 export type ContactFieldName =
   'first_name' | 'last_name' | 'email' | 'phone' | 'job_title' | 'website';
 
+/** What was uploaded (Step 5c). Handwritten notes are always reviewed before saving. */
+export type SourceKind = 'business_card' | 'handwritten_notes' | 'unknown';
+
 /** Extracted contact. null = absent or unreadable on the card (see `evidence` for why). */
 export interface ContactFields {
   extractor: string;
@@ -80,7 +83,11 @@ export interface ContactFields {
   model: string | null;
   error_code: string | null;
   error: string | null;
-  evidence: Partial<Record<ContactFieldName, FieldEvidence>>;
+  evidence: Partial<Record<ContactFieldName | 'notes', FieldEvidence>>;
+  /** null on uploads from before Step 5c. */
+  source_kind: SourceKind | null;
+  /** Handwritten notes transcribed verbatim, one point per line. null for business cards. */
+  notes: string | null;
   first_name: string | null;
   last_name: string | null;
   email: string | null;
@@ -100,7 +107,14 @@ export interface ContactLookupResult {
 }
 
 export type ContactSaveStatus =
-  'pending' | 'created' | 'updated' | 'unchanged' | 'needs_review' | 'blocked' | 'failed';
+  | 'pending'
+  | 'created'
+  | 'updated'
+  | 'unchanged'
+  | 'needs_review'
+  | 'blocked'
+  | 'failed'
+  | 'skipped';
 
 export interface ContactSaveResult {
   status: ContactSaveStatus;
@@ -111,6 +125,8 @@ export interface ContactSaveResult {
   conflicts: Record<string, { extracted: string }>;
   note_id: string | null;
   reason: string | null;
+  /** Values the user changed on the review page (Step 5c). */
+  corrections: Record<string, { extracted: string | null; confirmed: string | null }>;
 }
 
 export interface UploadResponse {
@@ -133,6 +149,45 @@ export interface UploadResponse {
 /** GET /api/uploads/:id — the stored upload and contact, read back from Postgres. */
 export const getUpload = (id: string, signal?: AbortSignal) =>
   apiFetch<UploadResponse>(`/uploads/${encodeURIComponent(id)}`, { signal });
+
+/** GET /api/uploads/:id/photo — the stored photo, shown next to the fields on the review page. */
+export const uploadPhotoUrl = (id: string) => `${API_BASE}/uploads/${encodeURIComponent(id)}/photo`;
+
+/** The values a person confirms on the review page (Step 5c). Empty string = blank. */
+export interface ReviewValues {
+  first_name: string;
+  last_name: string;
+  email: string;
+  phone: string;
+  job_title: string;
+  website: string;
+  notes: string;
+}
+
+export type ReviewFieldName = keyof ReviewValues;
+
+/** POST /api/uploads/:id/save — 422 `invalid_review` names each bad field in details.fields. */
+export const saveReviewedUpload = (id: string, values: ReviewValues, signal?: AbortSignal) =>
+  apiFetch<UploadResponse>(`/uploads/${encodeURIComponent(id)}/save`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(values),
+    signal,
+  });
+
+/** POST /api/uploads/:id/discard — marks the upload skipped; nothing is written to HubSpot. */
+export const discardUpload = (id: string, signal?: AbortSignal) =>
+  apiFetch<UploadResponse>(`/uploads/${encodeURIComponent(id)}/discard`, {
+    method: 'POST',
+    signal,
+  });
+
+/** Per-field messages from a 422 `invalid_review` response, or null for any other error. */
+export function reviewFieldErrors(err: unknown): Partial<Record<ReviewFieldName, string>> | null {
+  if (!(err instanceof ApiError) || err.code !== 'invalid_review') return null;
+  const details = err.details as { fields?: Partial<Record<ReviewFieldName, string>> } | undefined;
+  return details?.fields ?? null;
+}
 
 /** Headers carrying the user's own key (bring-your-own-key), one per provider. */
 export const OPENAI_KEY_HEADER = 'X-OpenAI-Key';

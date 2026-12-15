@@ -131,6 +131,7 @@ Result status: some fills → `updated`; nothing to do → `unchanged`; any conf
   - `USER_PROMPT` no longer says "business card".
 - `sample.py`: a handwritten sample for tests.
 - Migration (fold into 0005): `contact_extractions.source_kind`, `contact_extractions.notes`.
+  **As built:** 0005 and 0006 had already shipped, so 5c's columns (these two and `contact_saves.corrections`) are in a new migration, `0007_notes_and_review`.
 - Frontend `ContactCard.tsx`: show the upload kind and the transcribed notes.
 
 **B8. Create the note** (`services/hubspot/notes.py`)

@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.db.models import ContactLookupStatus, ContactSaveStatus
 
@@ -27,6 +27,13 @@ class FieldConflict(BaseModel):
     extracted: str
 
 
+class FieldCorrection(BaseModel):
+    """A value the user changed on the review page (Step 5c). None = blank."""
+
+    extracted: str | None = None
+    confirmed: str | None = None
+
+
 class ContactSaveResult(BaseModel):
     """What was written to HubSpot for an upload (Step 5)."""
 
@@ -37,3 +44,20 @@ class ContactSaveResult(BaseModel):
     conflicts: dict[str, FieldConflict] = {}
     note_id: str | None = None
     reason: str | None = None
+    corrections: dict[str, FieldCorrection] = {}
+
+
+class ReviewSaveRequest(BaseModel):
+    """POST /api/uploads/{id}/save: the values a person confirmed on the review page.
+
+    Plain strings here; the route validates each one and answers 422 naming the field.
+    `max_length` only stops absurd bodies; the real per-field caps are in the route.
+    """
+
+    first_name: str | None = Field(default=None, max_length=1000)
+    last_name: str | None = Field(default=None, max_length=1000)
+    email: str | None = Field(default=None, max_length=1000)
+    phone: str | None = Field(default=None, max_length=1000)
+    job_title: str | None = Field(default=None, max_length=1000)
+    website: str | None = Field(default=None, max_length=1000)
+    notes: str | None = Field(default=None, max_length=50_000)

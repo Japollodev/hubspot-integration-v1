@@ -61,7 +61,8 @@ class Settings(BaseSettings):
     openrouter_site_url: str | None = None
     openrouter_app_title: str | None = "HubSpot CRM Importer"
     # HubSpot private-app token (test account).
-    # Scopes: `files`, `crm.objects.contacts.read`, `crm.objects.contacts.write`.
+    # Scopes: `files`, `crm.objects.contacts.read`, `crm.objects.contacts.write`. The write scope
+    # also allows creating the Step 5c timeline notes (POST /crm/v3/objects/notes).
     hubspot_access_token: SecretStr | None = None
     hubspot_portal_id: str | None = None
     hubspot_api_base: str = "https://api.hubapi.com"

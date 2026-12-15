@@ -79,6 +79,36 @@ conflicts and never overwritten. The outcome is returned as `save`.
 - Known gap: if someone fills a field between our lookup and our update (milliseconds), the
   update can overwrite it. HubSpot has no "only if still blank" update.
 
+### Notes and handwritten uploads (Step 5c)
+
+Every save also adds one **Note** to the contact's HubSpot timeline (associated with type
+`202`, note → contact). A note never overwrites a field.
+
+| Upload            | Note body                                                                   |
+| ----------------- | --------------------------------------------------------------------------- |
+| Business card     | `Business card upload`, the date, and a link to the photo in HubSpot Files  |
+| Handwritten notes | `Handwritten notes upload`, the date, then one bullet per transcribed point |
+
+- The model classifies each photo (`source_kind`: `business_card`, `handwritten_notes`,
+  `unknown`) and transcribes handwritten talking points verbatim, marking unreadable words
+  `[illegible]`. Every transcribed line is HTML-escaped before it goes into the note, and the
+  note body is capped at 10,000 characters (it says so when cut).
+- Uploading the **same photo** again (same `sha256`) reuses the first note: same contact ID,
+  no second note. A note that fails doesn't undo the contact; the save keeps its status and
+  `reason` says "note not saved".
+- **Handwritten notes are never saved automatically.** The upload shows "Review before
+  saving"; the review page shows the photo (`GET /api/uploads/{id}/photo`) next to editable
+  fields, highlights anything read only partly, and requires an email and phone.
+  `POST /api/uploads/{id}/save` validates again (422 names the field), then runs the same save
+  path; what the user changed is stored in `contact_saves.corrections`. A second POST returns
+  the first result. **Discard** (`POST /api/uploads/{id}/discard`) marks it `skipped`.
+- No extra HubSpot scope: `crm.objects.contacts.write` covers creating notes. A `403` on note
+  creation names the scope if that ever changes.
+
+`make test-live-hubspot` also runs the Step 5 live saves (`tests/test_hubspot_save_live.py`):
+it creates a `step5-*@example.com` contact and deletes it, fills the blank-phone seed's phone
+and resets it, and (with `HUBSPOT_CONFLICT_EMAIL`) checks a conflict leaves HubSpot unchanged.
+
 ## Layout
 ```
 backend/app/
@@ -88,13 +118,13 @@ backend/app/
   api/routes/           one module per resource (health.py today)
   schemas/              shared Pydantic models
   services/extraction/  Step 3 & 9: OpenAI extraction, PDF input
-  services/hubspot/     Step 4: email validation, Contacts API client, lookup service
+  services/hubspot/     Steps 4-5: email, Contacts + Notes API clients, lookup, save, review
   services/pdf/         Step 6: PDF summary
   db/                   Step 8: SQLite import status
 frontend/src/
   lib/api.ts            typed fetch wrapper (all backend calls)
   components/           shared UI
-  features/             one folder per feature (Step 1 → features/upload)
+  features/             one folder per feature (Step 1 → features/upload, 5c → features/review)
 ```
 
 ## Conventions for build-plan steps
