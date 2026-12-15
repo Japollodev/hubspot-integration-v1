@@ -63,7 +63,51 @@ to the test account's portal ID to enable links to matching contact records.
 
 `make test-live-hubspot` checks a seeded contact and a fresh email using
 `HUBSPOT_ACCESS_TOKEN`, `HUBSPOT_SEED_EMAIL`, and `HUBSPOT_SEED_CONTACT_ID` from Part A
-of the [Step 4 build plan](build_plans/step-4-hubspot-contact-lookup.md).
+of the [Step 4 build plan](build_plans/step_4/step-4-hubspot-contact-lookup.md).
+
+## Saving contacts to HubSpot (Step 5)
+
+After the lookup, each upload is saved to HubSpot only when it is a clear case and startup
+confirmed the token belongs to the test account (`HUBSPOT_PORTAL_ID`). No match creates a
+contact; a match fills fields that are blank in HubSpot, and values that differ are held as
+conflicts and never overwritten. The outcome is returned as `save`.
+
+- A `contact_saves` row is committed as `pending` before any HubSpot call, then updated with
+  the outcome. A row left `pending` means the request stopped mid-save (Step 8 handles it).
+- Conflicts return only the uploaded value. HubSpot's stored value is kept in the database
+  but not sent to the browser until the API has authentication (see the build plan).
+- Known gap: if someone fills a field between our lookup and our update (milliseconds), the
+  update can overwrite it. HubSpot has no "only if still blank" update.
+
+### Notes and handwritten uploads (Step 5c)
+
+Every save also adds one **Note** to the contact's HubSpot timeline (associated with type
+`202`, note → contact). A note never overwrites a field.
+
+| Upload            | Note body                                                                   |
+| ----------------- | --------------------------------------------------------------------------- |
+| Business card     | `Business card upload`, the date, and a link to the photo in HubSpot Files  |
+| Handwritten notes | `Handwritten notes upload`, the date, then one bullet per transcribed point |
+
+- The model classifies each photo (`source_kind`: `business_card`, `handwritten_notes`,
+  `unknown`) and transcribes handwritten talking points verbatim, marking unreadable words
+  `[illegible]`. Every transcribed line is HTML-escaped before it goes into the note, and the
+  note body is capped at 10,000 characters (it says so when cut).
+- Uploading the **same photo** again (same `sha256`) reuses the first note: same contact ID,
+  no second note. A note that fails doesn't undo the contact; the save keeps its status and
+  `reason` says "note not saved".
+- **Handwritten notes are never saved automatically.** The upload shows "Review before
+  saving"; the review page shows the photo (`GET /api/uploads/{id}/photo`) next to editable
+  fields, highlights anything read only partly, and requires an email and phone.
+  `POST /api/uploads/{id}/save` validates again (422 names the field), then runs the same save
+  path; what the user changed is stored in `contact_saves.corrections`. A second POST returns
+  the first result. **Discard** (`POST /api/uploads/{id}/discard`) marks it `skipped`.
+- No extra HubSpot scope: `crm.objects.contacts.write` covers creating notes. A `403` on note
+  creation names the scope if that ever changes.
+
+`make test-live-hubspot` also runs the Step 5 live saves (`tests/test_hubspot_save_live.py`):
+it creates a `step5-*@example.com` contact and deletes it, fills the blank-phone seed's phone
+and resets it, and (with `HUBSPOT_CONFLICT_EMAIL`) checks a conflict leaves HubSpot unchanged.
 
 ## Layout
 ```
@@ -74,13 +118,13 @@ backend/app/
   api/routes/           one module per resource (health.py today)
   schemas/              shared Pydantic models
   services/extraction/  Step 3 & 9: OpenAI extraction, PDF input
-  services/hubspot/     Step 4: email validation, Contacts API client, lookup service
+  services/hubspot/     Steps 4-5: email, Contacts + Notes API clients, lookup, save, review
   services/pdf/         Step 6: PDF summary
   db/                   Step 8: SQLite import status
 frontend/src/
   lib/api.ts            typed fetch wrapper (all backend calls)
   components/           shared UI
-  features/             one folder per feature (Step 1 → features/upload)
+  features/             one folder per feature (Step 1 → features/upload, 5c → features/review)
 ```
 
 ## Conventions for build-plan steps

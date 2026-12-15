@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.db.models import ExtractionStatus, HubSpotStatus
-from app.schemas.contacts import ContactLookupResult
+from app.schemas.contacts import ContactLookupResult, ContactSaveResult
 
 
 class HubSpotFileResult(BaseModel):
@@ -37,6 +37,10 @@ class ContactFields(BaseModel):
     email: str | None = None
     phone: str | None = None
     job_title: str | None = None
+    website: str | None = None
+    # Step 5c. None on uploads from before 5c.
+    source_kind: Literal["business_card", "handwritten_notes", "unknown"] | None = None
+    notes: str | None = None
     evidence: dict[str, FieldEvidenceOut] = Field(default_factory=dict)
 
 
@@ -49,3 +53,4 @@ class UploadResponse(BaseModel):
     hubspot: HubSpotFileResult
     contact: ContactFields | None = None
     crm: ContactLookupResult | None = None
+    save: ContactSaveResult | None = None

@@ -21,11 +21,14 @@ from PIL import Image
 
 from app.services.extraction import ExtractionError, OpenAIKeyError, get_contact_extractor
 from app.services.extraction.base import ExtractedContact
-from app.services.extraction.image_prep import prepare_for_vision
+from app.services.extraction.image_prep import prepare_for_display, prepare_for_vision
 from app.services.extraction.openai_extractor import (
+    SYSTEM_PROMPT,
+    USER_PROMPT,
     CardExtraction,
     OpenAIContactExtractor,
     apply_blank_rules,
+    clean_notes,
 )
 from app.services.uploads import ValidatedImage
 from tests.conftest import ClientFactory, asyncpg_dsn
@@ -48,13 +51,20 @@ def card_field(value: str | None, legibility: str = "clear", **kw: Any) -> dict[
     }
 
 
-def card(**overrides: dict[str, Any]) -> dict[str, Any]:
-    base = {
+def no_notes() -> dict[str, Any]:
+    return {"text": None, "legibility": "absent", "note": None}
+
+
+def card(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "source_kind": "business_card",
         "first_name": card_field("Ada"),
         "last_name": card_field("Lovelace"),
         "email": card_field("ada.lovelace@example.com"),
         "phone": card_field("+1 555 0100"),
         "job_title": card_field("Head of Engineering"),
+        "website": card_field("www.example.com"),
+        "notes": no_notes(),
     }
     return {**base, **overrides}
 
@@ -181,6 +191,7 @@ def test_clear_fields_are_kept_with_evidence() -> None:
         "email": "ada.lovelace@example.com",
         "phone": "+1 555 0100",
         "job_title": "Head of Engineering",
+        "website": "www.example.com",
     }
     assert result.model == "m"
     assert result.evidence["email"].legibility == "clear"
@@ -243,6 +254,26 @@ def test_heic_is_converted_to_jpeg() -> None:
     assert mime == "image/jpeg"
     assert data[:3] == b"\xff\xd8\xff"
     assert pillow_heif.is_supported(out.getvalue())
+
+
+def test_display_copy_leaves_browser_formats_alone() -> None:
+    """5c review #1: the review page shows JPEG/PNG/WebP exactly as stored."""
+    assert prepare_for_display(CLEAR_CARD, "image/png") == (CLEAR_CARD, "image/png")
+
+
+def test_display_copy_turns_large_heic_into_smaller_jpeg() -> None:
+    # (HEIC rotation lives in the container and pillow_heif applies it while decoding.)
+    out = io.BytesIO()
+    Image.new("RGB", (3000, 1000), "white").save(out, format="HEIF")
+    data, mime = prepare_for_display(out.getvalue(), "image/heic")
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(data)) as img:
+        assert img.size == (2048, 683)  # long edge capped at DISPLAY_MAX_PX
+
+
+def test_display_copy_of_undecodable_heic_raises_value_error() -> None:
+    with pytest.raises(ValueError):
+        prepare_for_display(b"\x00\x00\x00\x18ftypheic" + b"junk", "image/heic")
 
 
 def test_large_image_is_downscaled() -> None:
@@ -705,3 +736,107 @@ def test_verify_openrouter_unreachable_is_502(
     openai_mock(down)
     res = make_client().post("/api/openrouter/verify", headers={"X-OpenRouter-Key": OPENROUTER_KEY})
     assert res.status_code == 502
+
+
+@pytest.mark.parametrize(
+    ("printed", "kept"),
+    [
+        ("www.example.com", "www.example.com"),
+        ("https://example.co.uk/team", "https://example.co.uk/team"),
+        ("example", None),
+        ("www.exa mple.com", None),
+    ],
+)
+def test_website_shape_check(printed: str, kept: str | None) -> None:
+    result = apply_blank_rules(CardExtraction.model_validate(card(website=card_field(printed))))
+    assert result.website == kept
+    if kept is None:
+        assert result.evidence["website"].legibility == "partial"
+
+
+def test_absent_website_stays_blank() -> None:
+    raw = card(website=card_field(None, legibility="absent", source_text=None))
+    result = apply_blank_rules(CardExtraction.model_validate(raw))
+    assert result.website is None
+    assert result.evidence["website"].legibility == "absent"
+
+
+# ---------------------------------------------------------------- 5c handwritten notes
+
+
+def handwritten(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "source_kind": "handwritten_notes",
+        "phone": card_field(None, "partial", source_text="555-01?-2000", note="smudged"),
+        "job_title": card_field(None, "absent"),
+        "website": card_field(None, "absent"),
+        "notes": {
+            "text": "- Met at the meetup\n- Wants a demo [illegible] January\n\n- Send pricing",
+            "legibility": "partial",
+            "note": "one word illegible",
+        },
+    }
+    return card(**{**base, **overrides})
+
+
+def test_handwritten_notes_are_kept_line_by_line() -> None:
+    result = apply_blank_rules(CardExtraction.model_validate(handwritten()))
+    assert result.source_kind == "handwritten_notes"
+    assert result.notes == (
+        "Met at the meetup\nWants a demo [illegible] January\nSend pricing"
+    )  # one bad word does not drop the note
+    assert result.evidence["notes"].legibility == "partial"
+    assert result.evidence["notes"].note == "one word illegible"
+    assert result.phone is None  # contact fields keep the normal blank rules
+
+
+def test_business_card_never_has_notes() -> None:
+    raw = card(notes={"text": "- stray text", "legibility": "clear", "note": None})
+    result = apply_blank_rules(CardExtraction.model_validate(raw))
+    assert result.source_kind == "business_card"
+    assert result.notes is None
+    assert "notes" not in result.evidence
+
+
+@pytest.mark.parametrize(
+    ("legibility", "text", "expected_legibility", "expected_notes"),
+    [
+        ("absent", None, "absent", None),
+        ("unreadable", "  \n ", "unreadable", None),
+        ("unreadable", "- [illegible] call back", "partial", "[illegible] call back"),
+        ("clear", "- all good", "clear", "all good"),
+    ],
+)
+def test_notes_legibility_matches_the_text(
+    legibility: str, text: str | None, expected_legibility: str, expected_notes: str | None
+) -> None:
+    raw = handwritten(notes={"text": text, "legibility": legibility, "note": None})
+    result = apply_blank_rules(CardExtraction.model_validate(raw))
+    assert result.notes == expected_notes
+    assert result.evidence["notes"].legibility == expected_legibility
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("- one\n* two\n• three\n1. four\n2) five", "one\ntwo\nthree\nfour\nfive"),
+        ("  spaced   out  ", "spaced out"),
+        ("bell\x07 char\x00", "bell char"),
+        ("-5% discount", "-5% discount"),  # not a bullet: no space after the dash
+        ("", None),
+        (None, None),
+    ],
+)
+def test_clean_notes(raw: str | None, expected: str | None) -> None:
+    assert clean_notes(raw) == expected
+
+
+def test_prompt_covers_both_upload_kinds() -> None:
+    assert "business card" not in USER_PROMPT
+    assert "handwritten notes" in SYSTEM_PROMPT
+    assert "[illegible]" in SYSTEM_PROMPT
+    assert "Never summarize" in SYSTEM_PROMPT
+
+
+def test_schema_asks_for_source_kind_first() -> None:
+    assert next(iter(CardExtraction.model_fields)) == "source_kind"

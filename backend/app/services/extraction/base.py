@@ -7,7 +7,26 @@ from app.services.uploads import ValidatedImage
 
 Legibility = Literal["clear", "partial", "unreadable", "absent"]
 
-CONTACT_FIELDS: tuple[str, ...] = ("first_name", "last_name", "email", "phone", "job_title")
+# What was uploaded (Step 5c). Only a business card can be saved automatically: handwritten
+# notes always go to the review page, and "unknown" is never trusted.
+SourceKind = Literal["business_card", "handwritten_notes", "unknown"]
+SOURCE_KINDS: tuple[SourceKind, ...] = ("business_card", "handwritten_notes", "unknown")
+
+# Evidence key for the transcribed notes (not a contact field: never written to a property).
+NOTES_FIELD = "notes"
+
+CONTACT_FIELDS: tuple[str, ...] = (
+    "first_name",
+    "last_name",
+    "email",
+    "phone",
+    "job_title",
+    "website",
+)
+
+# Nice to have, never required: an unclear optional field is left blank instead of holding the
+# whole contact for review (Step 5).
+OPTIONAL_FIELDS: frozenset[str] = frozenset({"website"})
 
 
 @dataclass(frozen=True)
@@ -32,7 +51,14 @@ class ExtractedContact:
     email: str | None = None
     phone: str | None = None
     job_title: str | None = None
-    # Keyed by field name (see CONTACT_FIELDS). Empty for extractors that keep no evidence.
+    website: str | None = None
+    # "unknown" by default so an extractor that doesn't classify the upload is never auto-saved.
+    source_kind: SourceKind = "unknown"
+    # Handwritten notes only: the talking points / reminders, one per line, transcribed verbatim
+    # ("[illegible]" marks words that could not be read). None for business cards.
+    notes: str | None = None
+    # Keyed by field name (see CONTACT_FIELDS, plus NOTES_FIELD). Empty for extractors that keep
+    # no evidence.
     evidence: dict[str, FieldEvidence] = field(default_factory=dict)
     # Model that produced the values, if any (e.g. "gpt-4o-mini").
     model: str | None = None

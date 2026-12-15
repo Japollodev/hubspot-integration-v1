@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ApiError,
   getOpenAIStatus,
   OPENAI_KEY_ERRORS,
   uploadPhoto,
   type ContactLookupResult,
+  type ContactSaveResult,
   type HubSpotStatus,
   type UploadResponse,
 } from '../../lib/api';
@@ -16,7 +17,10 @@ import {
   PROVIDER_LABELS,
   type StoredKey,
 } from '../../lib/openaiKey';
+import { Toast } from '../../components/Toast';
 import { OpenAIKeyForm } from '../openai/OpenAIKeyForm';
+import { awaitsReview, canRetryReview, noteText, savedMessage } from '../review/messages';
+import { ReviewUpload } from '../review/ReviewUpload';
 import { ContactCard } from './ContactCard';
 
 /** Keep in sync with MAX_UPLOAD_MB on the server; the server check is authoritative. */
@@ -40,6 +44,10 @@ export function UploadForm() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [state, setState] = useState<State>({ kind: 'idle' });
+  // Step 5c: the review page for an upload that is held for a person to confirm.
+  const [reviewing, setReviewing] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const closeToast = useCallback(() => setToast(null), []);
   const abortRef = useRef<AbortController | null>(null);
   const previewRef = useRef<string | null>(null);
 
@@ -88,8 +96,15 @@ export function UploadForm() {
     setPreviewUrl(previewRef.current);
   }
 
+  function onReviewed(result: UploadResponse) {
+    setState({ kind: 'done', result });
+    setReviewing(false);
+    setToast(savedMessage(result));
+  }
+
   function onFileChange(selected: File | null) {
     setState({ kind: 'idle' });
+    setReviewing(false);
     if (selected && selected.size > MAX_UPLOAD_BYTES) {
       setFile(null);
       replacePreview(null);
@@ -110,6 +125,7 @@ export function UploadForm() {
     const controller = new AbortController();
     abortRef.current = controller;
     setState({ kind: 'uploading' });
+    setReviewing(false);
     try {
       const result = await uploadPhoto(file, controller.signal, apiKey);
       setState({ kind: 'done', result });
@@ -189,7 +205,18 @@ export function UploadForm() {
         </p>
       )}
 
-      {state.kind === 'done' && <UploadResult result={state.result} />}
+      {state.kind === 'done' &&
+        (reviewing ? (
+          <ReviewUpload
+            upload={state.result}
+            onDone={onReviewed}
+            onCancel={() => setReviewing(false)}
+          />
+        ) : (
+          <UploadResult result={state.result} onReview={() => setReviewing(true)} />
+        ))}
+
+      {toast && <Toast message={toast} onClose={closeToast} />}
     </section>
   );
 }
@@ -233,7 +260,7 @@ function KeyStatus({
   );
 }
 
-function UploadResult({ result }: { result: UploadResponse }) {
+function UploadResult({ result, onReview }: { result: UploadResponse; onReview: () => void }) {
   const hs = hubspotLabel[result.hubspot.status];
   return (
     <div
@@ -273,6 +300,29 @@ function UploadResult({ result }: { result: UploadResponse }) {
             </dd>
           </>
         )}
+        {result.save && (
+          <>
+            <dt className="text-slate-500">HubSpot save</dt>
+            <dd>
+              {awaitsReview(result) ? (
+                <ReviewPrompt onReview={onReview} />
+              ) : (
+                <>
+                  <SaveOutcome save={result.save} />
+                  {canRetryReview(result) && (
+                    <button
+                      type="button"
+                      onClick={onReview}
+                      className="mt-1 rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+                    >
+                      Try again
+                    </button>
+                  )}
+                </>
+              )}
+            </dd>
+          </>
+        )}
       </dl>
       {result.contact && <ContactCard contact={result.contact} />}
     </div>
@@ -302,4 +352,114 @@ function CrmMatch({ crm }: { crm: ContactLookupResult }) {
         </span>
       );
   }
+}
+
+function ContactLink({ save, label }: { save: ContactSaveResult; label: string }) {
+  return save.record_url ? (
+    <a
+      className="text-blue-700 underline"
+      href={save.record_url}
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      {label}
+    </a>
+  ) : (
+    <>{label}</>
+  );
+}
+
+const fieldLabel = (name: string) => name.replace(/_/g, ' ');
+
+function ReviewPrompt({ onReview }: { onReview: () => void }) {
+  return (
+    <div className="space-y-1">
+      <p className="text-amber-800">
+        Review before saving: handwritten details are confirmed by a person, nothing was written
+        yet.
+      </p>
+      <button
+        type="button"
+        onClick={onReview}
+        className="rounded-md bg-brand px-3 py-1.5 text-xs font-semibold text-white"
+      >
+        Review before saving
+      </button>
+    </div>
+  );
+}
+
+function SaveOutcome({ save }: { save: ContactSaveResult }) {
+  return (
+    <>
+      <SaveStatus save={save} />
+      {noteText(save) && <p className="mt-1 text-xs text-slate-600">{noteText(save)}</p>}
+      <SaveConflicts conflicts={save.conflicts} />
+    </>
+  );
+}
+
+function SaveStatus({ save }: { save: ContactSaveResult }) {
+  const reason = save.reason ? `: ${save.reason}` : '';
+  switch (save.status) {
+    case 'pending':
+      return (
+        <span className="text-amber-800">Save did not finish; check HubSpot before retrying</span>
+      );
+    case 'created':
+      return <ContactLink save={save} label={`Created contact #${save.contact_id}`} />;
+    case 'updated':
+      return (
+        <ContactLink
+          save={save}
+          label={`Updated contact #${save.contact_id}: filled ${save.filled_fields.map(fieldLabel).join(', ')}`}
+        />
+      );
+    case 'unchanged':
+      return (
+        <ContactLink
+          save={save}
+          label={
+            Object.keys(save.conflicts).length > 0
+              ? `Not changed (#${save.contact_id})`
+              : `Already up to date (#${save.contact_id})`
+          }
+        />
+      );
+    case 'needs_review':
+      return <span className="text-amber-800">{`Needs review${reason}`}</span>;
+    case 'blocked':
+      return <span className="text-slate-700">{`Not saved${reason}`}</span>;
+    case 'failed':
+      return <span className="text-amber-800">{`Save failed${reason}`}</span>;
+    case 'skipped':
+      return <span className="text-slate-700">Discarded: nothing was saved to HubSpot</span>;
+  }
+}
+
+/** Step 5b: values that differ from HubSpot are never overwritten; list them for review. */
+function SaveConflicts({ conflicts }: { conflicts: ContactSaveResult['conflicts'] }) {
+  const entries = Object.entries(conflicts);
+  if (entries.length === 0) return null;
+  return (
+    <table className="mt-2 text-xs" aria-label="Conflicts">
+      <caption className="text-left text-amber-800">
+        {`${entries.length} ${entries.length === 1 ? 'field differs' : 'fields differ'} from HubSpot (not changed)`}
+      </caption>
+      <thead>
+        <tr className="text-slate-500">
+          <th className="pr-3 text-left font-normal">Field</th>
+          <th className="pr-3 text-left font-normal">Upload</th>
+        </tr>
+      </thead>
+      <tbody>
+        {entries.map(([name, c]) => (
+          <tr key={name}>
+            <td className="pr-3">{fieldLabel(name)}</td>
+            <td className="pr-3">{c.extracted}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }

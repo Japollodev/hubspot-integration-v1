@@ -8,13 +8,34 @@ import logging
 from typing import Any
 
 import httpx
+from fastapi import Request
 
 from app.core.config import Settings
+from app.core.errors import AppError
 from app.services.hubspot_files import HubSpotError
 
 logger = logging.getLogger(__name__)
 
 ACCOUNT_DETAILS_PATH = "/account-info/v3/details"
+
+
+def account_verified(request: Request) -> bool:
+    """True only when startup confirmed the token belongs to HUBSPOT_PORTAL_ID.
+
+    Every HubSpot WRITE requires this. Reads (lookups) don't, because they can't change data.
+    """
+    return getattr(request.app.state, "hubspot_account_verified", False) is True
+
+
+def require_verified_account(request: Request) -> None:
+    """FastAPI dependency for endpoints that only write (e.g. Step 5c's review save)."""
+    if not account_verified(request):
+        raise AppError(
+            "HubSpot writes are disabled: the test account is not confirmed. "
+            "Set HUBSPOT_PORTAL_ID to the test account's Hub ID and restart.",
+            code="hubspot_unverified",
+            status_code=503,
+        )
 
 
 class WrongHubSpotAccountError(RuntimeError):

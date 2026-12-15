@@ -24,6 +24,17 @@ const result: UploadResponse = {
     record_url: recordUrl,
     reason: null,
   },
+  save: {
+    status: 'unchanged',
+    contact_id: '42',
+    record_url: recordUrl,
+    filled_fields: [],
+    conflicts: {},
+    note_id: null,
+    note_reused: false,
+    reason: null,
+    corrections: {},
+  },
   contact: {
     extractor: 'sample',
     status: 'succeeded',
@@ -36,6 +47,9 @@ const result: UploadResponse = {
     email: 'ada.lovelace@example.com',
     phone: '+1 555 0100',
     job_title: 'Head of Engineering',
+    website: 'www.example.com',
+    source_kind: 'business_card',
+    notes: null,
   },
 };
 
@@ -135,6 +149,102 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     expect(await screen.findByText(label)).toBeInTheDocument();
   });
 
+  it.each([
+    ['created', '77', null, 'Created contact #77'],
+    ['unchanged', '42', null, 'Already up to date (#42)'],
+    ['needs_review', null, 'email missing or invalid', 'Needs review: email missing or invalid'],
+    ['blocked', null, 'no HubSpot token', 'Not saved: no HubSpot token'],
+    ['failed', null, 'HubSpot returned 500', 'Save failed: HubSpot returned 500'],
+  ] as const)('shows the save outcome for %s', async (status, contactId, reason, label) => {
+    const save = {
+      status,
+      reason,
+      contact_id: contactId,
+      record_url: null,
+      filled_fields: [],
+      conflicts: {},
+      note_id: null,
+    };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(await screen.findByText(label)).toBeInTheDocument();
+  });
+
+  it('names the filled fields for an updated contact', async () => {
+    const save = {
+      ...result.save!,
+      status: 'updated' as const,
+      contact_id: '42',
+      filled_fields: ['phone', 'job_title'],
+    };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(
+      await screen.findByText('Updated contact #42: filled phone, job title'),
+    ).toBeInTheDocument();
+  });
+
+  it('warns when a save did not finish', async () => {
+    const save = { ...result.save!, status: 'pending' as const, contact_id: null };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(
+      await screen.findByText('Save did not finish; check HubSpot before retrying'),
+    ).toBeInTheDocument();
+  });
+
+  it('lists conflicts as not changed', async () => {
+    const save = {
+      ...result.save!,
+      status: 'unchanged' as const,
+      contact_id: '42',
+      reason: 'differs from HubSpot, not changed: job title',
+      conflicts: { job_title: { extracted: 'Head of Engineering' } },
+    };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(await screen.findByText('Not changed (#42)')).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Conflicts' });
+    expect(table).toHaveTextContent('1 field differs from HubSpot (not changed)');
+    expect(table).toHaveTextContent('job title');
+    expect(table).toHaveTextContent('Head of Engineering');
+    expect(screen.queryByRole('columnheader', { name: 'HubSpot' })).not.toBeInTheDocument();
+  });
+
+  it('opens the created contact in a new tab', async () => {
+    const save = { ...result.save!, status: 'created' as const, contact_id: '77' };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    const link = await screen.findByRole('link', { name: 'Created contact #77' });
+    expect(link).toHaveAttribute('href', recordUrl);
+    expect(link).toHaveAttribute('target', '_blank');
+  });
+
   it('shows the sample contact fields after upload', async () => {
     mockApi({ '/api/openai/status': noServerKey, '/api/uploads': { status: 200, body: result } });
     render(<UploadForm />);
@@ -145,6 +255,7 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     expect(contact).toHaveTextContent('ada.lovelace@example.com');
     expect(contact).toHaveTextContent('+1 555 0100');
     expect(contact).toHaveTextContent('Head of Engineering');
+    expect(contact).toHaveTextContent('www.example.com');
     expect(contact).toHaveTextContent('Sample data');
   });
 
@@ -196,6 +307,7 @@ describe('UploadForm (with a saved OpenAI key)', () => {
             email: null,
             phone: null,
             job_title: null,
+            website: null,
           },
         },
       },
