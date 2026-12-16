@@ -133,6 +133,7 @@ Add `uploaded_at` (from `uploads.created_at`) to `UploadResponse` and the fronte
 
 **B12. Wording parity**
 **As built (6a):** the shared wording lives in `services/pdf/wording.py`; the parity test itself lands in 6c with the frontend export.
+**After the 6a review:** the parity test must also cover `wording.evidence_text` against `evidenceText` in `features/upload/evidence.ts` (6a review #3), not only the status strings.
 A test that loads the status strings from `wording.py` and from the frontend (`messages.ts`/`UploadForm.tsx` via a small exported map) and asserts they're the same, so the page and PDF can't drift.
 
 **B13. Route tests** (`tests/test_uploads.py`, Postgres)

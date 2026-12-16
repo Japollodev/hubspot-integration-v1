@@ -1,7 +1,9 @@
 """Step 5c: the timeline note body and the Notes API client (mocked HubSpot)."""
 
 import asyncio
+import html
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -12,7 +14,9 @@ from app.services.hubspot.notes import (
     MAX_NOTE_BODY_CHARS,
     NOTES_PATH,
     TRUNCATED_HTML,
+    TRUNCATED_TEXT,
     HubSpotNotesClient,
+    build_note,
     build_note_body,
     build_note_text,
 )
@@ -174,11 +178,44 @@ def test_note_text_is_the_plain_twin_of_the_body() -> None:
     ]
 
 
-def test_note_text_is_capped() -> None:
-    text = build_note_text(
-        "handwritten_notes",
-        uploaded_at=datetime(2026, 12, 16, tzinfo=UTC),
-        notes="x" * 20_000,
-        max_chars=1_000,
+def _points_in_html(body: str) -> list[str]:
+    """The talking points HubSpot receives, unescaped, in order."""
+    return [html.unescape(m) for m in re.findall(r"<li>(.*?)</li>", body)]
+
+
+def _points_in_text(text: str) -> list[str]:
+    return [line[2:] for line in text.splitlines() if line.startswith("- ")]
+
+
+@pytest.mark.parametrize(
+    ("notes", "max_chars", "cut"),
+    [
+        # The review's case: ~9,500 characters over 200 lines; the HTML overhead cuts it.
+        ("\n".join(f"point {i:03d} " + "x" * 37 for i in range(200)), MAX_NOTE_BODY_CHARS, True),
+        # Escaping makes the HTML much longer than the text: & -> &amp;, < -> &lt;
+        ("\n".join("R&D <beta> & co " * 8 for _ in range(150)), MAX_NOTE_BODY_CHARS, True),
+        # Cut in the middle of a line.
+        ("short\n" + "y" * 5_000, 1_000, True),
+        # Fits: nothing cut.
+        ("call Tuesday\nsend deck", MAX_NOTE_BODY_CHARS, False),
+    ],
+)
+def test_note_text_keeps_exactly_what_hubspot_received(
+    notes: str, max_chars: int, cut: bool
+) -> None:
+    """6a review #4: the PDF must never show a point the HubSpot note doesn't have."""
+    built = build_note(
+        "handwritten_notes", uploaded_at=WHEN, notes=notes, file_url=FILE_URL, max_chars=max_chars
     )
-    assert len(text) == 1_000 and text.endswith("…")
+    assert len(built.html) <= max_chars
+    assert _points_in_text(built.text) == _points_in_html(built.html)
+    assert (TRUNCATED_HTML in built.html) == built.truncated
+    assert (TRUNCATED_TEXT in built.text) == built.truncated
+    assert built.truncated is cut
+
+
+def test_wrappers_match_build_note() -> None:
+    kw = {"uploaded_at": WHEN, "notes": "a\nb", "file_url": FILE_URL}
+    built = build_note("handwritten_notes", **kw)  # type: ignore[arg-type]
+    assert build_note_body("handwritten_notes", **kw) == built.html  # type: ignore[arg-type]
+    assert build_note_text("handwritten_notes", **kw) == built.text  # type: ignore[arg-type]

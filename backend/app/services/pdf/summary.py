@@ -16,6 +16,7 @@ from app.services.hubspot.notes import HEADINGS
 from app.services.pdf.wording import (
     LEGIBILITY_LABELS,
     SOURCE_KIND_LABELS,
+    evidence_text,
     field_label,
     lookup_text,
     note_status_text,
@@ -28,6 +29,7 @@ CONFIRMED_STATUSES = frozenset(
 )
 
 BLANK = "(blank)"
+NOTES_EDITED = "Edited on the review page (see Timeline note)"
 
 
 @dataclass(frozen=True)
@@ -115,14 +117,22 @@ def build_summary(resp: UploadResponse, *, generated_at: datetime) -> Summary:
                 detail = "Corrected on the review page"
             else:
                 value = read
-                detail = LEGIBILITY_LABELS.get(ev.legibility) if ev else None
-                if ev and ev.source_text and ev.legibility in ("partial", "unreadable"):
-                    detail = f"{detail}, read as “{ev.source_text}”"
+                if ev is None:
+                    detail = None
+                elif value:
+                    detail = LEGIBILITY_LABELS.get(ev.legibility)
+                else:
+                    # A blank field explains why, exactly as the page does (6a review #3).
+                    detail = evidence_text(ev)
             contact_rows.append(Row(field_label(name), _or_blank(value), detail))
 
     # --- Review corrections
+    # Notes are multi-line: the edited text is shown in full under "Timeline note", so the
+    # table only says they were edited instead of squeezing both versions into one row.
     correction_rows = [
-        Row(field_label(name), f"{_or_blank(c.extracted)} → {_or_blank(c.confirmed)}")
+        Row(field_label(name), NOTES_EDITED)
+        if name == NOTES_FIELD
+        else Row(field_label(name), f"{_or_blank(c.extracted)} → {_or_blank(c.confirmed)}")
         for name, c in corrections.items()
     ]
 
@@ -170,7 +180,9 @@ def build_summary(resp: UploadResponse, *, generated_at: datetime) -> Summary:
             )
             note_lines = [f"- {ln.strip()}" for ln in (notes or "").splitlines() if ln.strip()]
     elif save is not None and save.status in CONFIRMED_STATUSES:
-        note_status = "No note was added"
+        # The reason says why (e.g. "note not saved: HubSpot returned 403"), which tells the
+        # user to fix the token's scope rather than assume there was nothing to note.
+        note_status = f"No note was added: {save.reason}" if save.reason else "No note was added"
 
     return Summary(
         title="Contact import summary",

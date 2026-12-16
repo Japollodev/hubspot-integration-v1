@@ -50,8 +50,7 @@ from app.services.hubspot.email import normalize_email
 from app.services.hubspot.lookup import contact_record_url, lookup_contact
 from app.services.hubspot.notes import (
     HubSpotNotesClient,
-    build_note_body,
-    build_note_text,
+    build_note,
     get_hubspot_notes,
 )
 from app.services.hubspot.review import find_corrections, validate_review
@@ -456,15 +455,14 @@ async def _note_request(
             existing.setdefault(contact_id, note_id)
             if note_text:
                 existing_text.setdefault(note_id, note_text)
+    built = build_note(
+        source_kind, uploaded_at=uploaded_at, notes=notes_text, file_url=upload.hubspot_url
+    )
     return NoteRequest(
-        body_html=build_note_body(
-            source_kind, uploaded_at=uploaded_at, notes=notes_text, file_url=upload.hubspot_url
-        ),
+        body_html=built.html,
         timestamp=now,
         existing=existing,
-        text=build_note_text(
-            source_kind, uploaded_at=uploaded_at, notes=notes_text, file_url=upload.hubspot_url
-        ),
+        text=built.text,  # same kept lines as the HTML (6a review #4)
         existing_text=existing_text,
     )
 

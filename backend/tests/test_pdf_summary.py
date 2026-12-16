@@ -85,7 +85,7 @@ def test_unclear_field_shows_what_was_read() -> None:
     )
     phone = next(r for r in s.contact_rows if r.label == "Phone")
     assert phone.value == "(blank)"
-    assert phone.detail == "Partly readable, read as “555-01?”"
+    assert phone.detail == "Partly readable — read as “555-01?”"
 
 
 def test_stored_note_text_is_used() -> None:
@@ -127,8 +127,12 @@ def test_confirmed_save_without_note() -> None:
         response(save={"note_id": None, "note_text": None, "reason": "note not saved: 403"}),
         generated_at=NOW,
     )
-    assert s.note_status == "No note was added"
+    assert s.note_status == "No note was added: note not saved: 403"
     assert s.note_heading is None
+    no_reason = build_summary(
+        response(save={"note_id": None, "note_text": None, "reason": None}), generated_at=NOW
+    )
+    assert no_reason.note_status == "No note was added"
 
 
 def test_failed_extraction_and_missing_save_still_summarize() -> None:
@@ -151,3 +155,49 @@ def test_upload_rows() -> None:
     assert rows(s.upload_rows)["Type"] == "image/png, 35.8 KB"
     assert rows(s.upload_rows)["Upload kind"] == "Business card"
     assert s.generated_at == "2026-12-16 12:00 UTC"
+
+
+def test_notes_correction_points_to_the_timeline_note() -> None:
+    """6a review #1: multi-line notes don't get squeezed into one corrections row."""
+    s = build_summary(
+        response(
+            save={
+                "corrections": {
+                    "notes": {"extracted": "call Tusday", "confirmed": "call Tuesday\nsend deck"},
+                    "phone": {"extracted": None, "confirmed": "+1 555 0100"},
+                }
+            }
+        ),
+        generated_at=NOW,
+    )
+    assert rows(s.corrections) == {
+        "Notes": "Edited on the review page (see Timeline note)",
+        "Phone": "(blank) \u2192 +1 555 0100",
+    }
+
+
+@pytest.mark.parametrize(
+    ("evidence", "expected"),
+    [
+        ({"legibility": "absent"}, "Not on the card"),
+        ({"legibility": "absent", "source_text": "x"}, "Not on the card"),
+        (
+            {"legibility": "unreadable", "source_text": "ada.lov??@", "note": "blurred"},
+            "Unreadable \u2014 read as \u201cada.lov??@\u201d (blurred)",
+        ),
+        ({"legibility": "partial", "note": "cut off"}, "Partly readable (cut off)"),
+    ],
+)
+def test_blank_field_evidence_matches_the_page(evidence: dict[str, str], expected: str) -> None:
+    """6a review #3: same text as evidenceText in features/upload/evidence.ts."""
+    s = build_summary(
+        response(contact={"email": None, "evidence": {"email": evidence}}), generated_at=NOW
+    )
+    email = next(r for r in s.contact_rows if r.label == "Email")
+    assert (email.value, email.detail) == ("(blank)", expected)
+
+
+def test_filled_field_shows_its_status_label() -> None:
+    s = build_summary(response(), generated_at=NOW)
+    phone = next(r for r in s.contact_rows if r.label == "Phone")
+    assert phone.detail == "Read clearly"

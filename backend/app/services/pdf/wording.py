@@ -6,6 +6,7 @@ one, change the other: Step 6c adds a test that fails if they drift.
 """
 
 from app.schemas.contacts import ContactLookupResult, ContactSaveResult
+from app.schemas.uploads import FieldEvidenceOut
 
 SOURCE_KIND_LABELS: dict[str, str] = {
     "business_card": "Business card",
@@ -29,6 +30,19 @@ FIELD_LABELS: dict[str, str] = {
     "website": "Website",
     "notes": "Notes",
 }
+
+
+def evidence_text(ev: FieldEvidenceOut) -> str:
+    """Why a field is blank. Same text as evidenceText in features/upload/evidence.ts.
+
+    e.g. Unreadable — read as “ada.lov??@…” (blurred)
+    """
+    text = LEGIBILITY_LABELS.get(ev.legibility, ev.legibility)
+    if ev.source_text and ev.legibility != "absent":
+        text += f" — read as “{ev.source_text}”"
+    if ev.note:
+        text += f" ({ev.note})"
+    return text
 
 
 def field_label(name: str) -> str:

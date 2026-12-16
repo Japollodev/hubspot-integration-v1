@@ -93,6 +93,8 @@ def test_metadata_has_no_contact_details() -> None:
 def test_clean_text_removes_controls_and_clips() -> None:
     assert clean_text("a\x00b\x1bc‮d") == "abcd"
     assert clean_text("x\ny", keep_newlines=True) == "x\ny"
-    assert clean_text("x\ny") == "xy"
+    # Line breaks and tabs become spaces, never deleted (6a review #1).
+    assert clean_text("x\ny") == "x y"
+    assert clean_text("call Tuesday\r\nsend\tdeck") == "call Tuesday send deck"
     clipped = clean_text("a" * 600)
     assert len(clipped) == 500 and clipped.endswith("…")

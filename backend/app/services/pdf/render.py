@@ -40,9 +40,14 @@ logging.getLogger("fpdf.output").setLevel(logging.ERROR)
 def clean_text(
     text: str | None, *, limit: int = MAX_VALUE_CHARS, keep_newlines: bool = False
 ) -> str:
-    """Remove control characters and clip to `limit` characters."""
+    """Remove control characters (line breaks and tabs become spaces) and clip to `limit`."""
     if not text:
         return ""
+    # Line breaks and tabs separate words: turn them into spaces rather than deleting them,
+    # which would run words together ("call Tuesday\nsend" -> "call Tuesdaysend").
+    text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    if not keep_newlines:
+        text = text.replace("\n", " ")
     kept = "".join(
         ch
         for ch in text
