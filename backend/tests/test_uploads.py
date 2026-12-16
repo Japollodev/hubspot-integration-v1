@@ -1,17 +1,25 @@
 import asyncio
+import io
 import json
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import asyncpg  # type: ignore[import-untyped]
 import httpx
 import httpx2
+import pypdf
 import pytest
 from fastapi.testclient import TestClient
 
-from app.services.extraction import ExtractedContact, FieldEvidence, get_contact_extractor
+from app.services.extraction import (
+    ExtractedContact,
+    ExtractionError,
+    FieldEvidence,
+    get_contact_extractor,
+)
 from app.services.extraction.sample import SAMPLE_HANDWRITTEN
 from app.services.hubspot.contacts import HubSpotContactsClient, get_hubspot_contacts
 from app.services.hubspot.notes import HubSpotNotesClient, get_hubspot_notes
@@ -1028,3 +1036,147 @@ def _execute(database_url: str, sql: str, upload_id: str) -> None:
             await conn.close()
 
     asyncio.run(_q())
+
+
+# --- Step 6b: PDF summary download ------------------------------------------------------------
+
+
+def pdf_text(client: TestClient, upload_id: str) -> tuple[httpx2.Response, str]:
+    res: httpx2.Response = client.get(f"/api/uploads/{upload_id}/summary.pdf")
+    assert res.status_code == 200, res.text
+    reader = pypdf.PdfReader(io.BytesIO(res.content))
+    return res, "\n".join(page.extract_text() for page in reader.pages)
+
+
+def pdf_links(content: bytes) -> list[str]:
+    reader = pypdf.PdfReader(io.BytesIO(content))
+    return [
+        str(annot.get_object()["/A"]["/URI"])
+        for page in reader.pages
+        for annot in page.get("/Annots") or []
+        if "/URI" in (annot.get_object().get("/A") or {})
+    ]
+
+
+def test_summary_pdf_headers_and_content(make_client: ClientFactory, clean_db: str) -> None:
+    client = make_client(database_url=clean_db, hubspot_portal_id="123")
+    client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(client, CLEAR_CARD)
+    use_contacts(client, create_flow, [])
+    body = post_file(client, JPEG).json()
+    page = client.get(f"/api/uploads/{body['id']}").json()
+
+    res, text = pdf_text(client, body["id"])
+
+    assert res.headers["content-type"] == "application/pdf"
+    assert res.headers["cache-control"] == "private, no-store"
+    assert res.headers["x-content-type-options"] == "nosniff"
+    day = page["uploaded_at"][:10]
+    assert res.headers["content-disposition"] == (
+        f'attachment; filename="contact-summary-lovelace-{day}.pdf"'
+    )
+    # Same data as the page.
+    assert "Created contact #77" in text
+    assert SAMPLE_VALUES["email"] in text
+    assert "Business card upload" in text
+    assert pdf_links(res.content) == [page["save"]["record_url"]]
+    assert page["save"]["note_text"].startswith("Business card upload\nUploaded ")
+
+
+def test_summary_pdf_unknown_upload_404(db_client: TestClient) -> None:
+    res = db_client.get("/api/uploads/00000000-0000-0000-0000-000000000000/summary.pdf")
+    assert res.status_code == 404
+    assert res.json()["error"]["code"] == "upload_not_found"
+
+
+def test_summary_pdf_filename_is_safe(db_client: TestClient) -> None:
+    contact = replace(CLEAR_CARD, last_name='Ødegård/../x"\r\n')
+    use_extractor(db_client, contact)
+    body = post_file(db_client, JPEG).json()
+    res = db_client.get(f"/api/uploads/{body['id']}/summary.pdf")
+    assert 'filename="contact-summary-odegard-x-' in res.headers["content-disposition"]
+
+
+def test_summary_pdf_held_conflict_shows_upload_value_only(db_client: TestClient) -> None:
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, CLEAR_CARD)
+    use_contacts(
+        db_client,
+        lambda _: existing_contact(
+            firstname="Ada",
+            lastname="Lovelace",
+            phone="+1 555 9999",
+            jobtitle="CTO",
+            website="www.example.com",
+        ),
+        [],
+    )
+    body = post_file(db_client, JPEG).json()
+
+    _, text = pdf_text(db_client, body["id"])
+
+    assert "Not changed (#42)" in text
+    assert "Conflicts (not changed in HubSpot)" in text
+    assert SAMPLE_VALUES["job_title"] in text
+    assert "CTO" not in text and "+1 555 9999" not in text  # HubSpot's values stay private
+
+
+def test_summary_pdf_after_review_save_shows_corrections_and_notes(
+    db_client: TestClient,
+) -> None:
+    body = upload_handwritten(db_client, [])
+    _, before = pdf_text(db_client, body["id"])
+    assert "Needs review" in before
+
+    db_client.post(f"/api/uploads/{body['id']}/save", json=REVIEWED)
+    _, after = pdf_text(db_client, body["id"])  # built on request: reflects the save at once
+
+    assert "Created contact #77" in after
+    assert "Review corrections" in after
+    assert "(blank) → 555-010-2000" in after
+    assert "Edited on the review page (see Timeline note)" in after
+    assert "Handwritten notes upload" in after
+    assert "- Wants a demo <b>in</b> January" in after
+
+
+def test_summary_pdf_for_failed_extraction(db_client: TestClient) -> None:
+    class Failing:
+        name = "fake"
+
+        async def extract(self, image: ValidatedImage) -> ExtractedContact:
+            raise ExtractionError("OpenAI timed out reading the photo.", code="openai_timeout")
+
+    db_client.app.dependency_overrides[get_contact_extractor] = Failing  # type: ignore[attr-defined]
+    body = post_file(db_client, JPEG).json()
+
+    _, text = pdf_text(db_client, body["id"])
+
+    assert "Contact extraction failed: OpenAI timed out reading the photo." in text
+    assert "No HubSpot record yet." in text
+
+
+def test_reused_note_copies_its_stored_text(db_client: TestClient, clean_db: str) -> None:
+    db_client.app.state.hubspot_account_verified = True  # type: ignore[attr-defined]
+    use_extractor(db_client, CLEAR_CARD)
+    created = {"done": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            created["done"] = True
+            return httpx.Response(201, json={"id": "77", "properties": {"email": "x"}})
+        if not created["done"]:
+            return hubspot_contact_not_found()
+        return existing_contact(
+            firstname="Ada",
+            lastname="Lovelace",
+            phone=SAMPLE_VALUES["phone"],
+            jobtitle=SAMPLE_VALUES["job_title"],
+            website=SAMPLE_VALUES["website"],
+        )
+
+    use_contacts(db_client, handler, [])
+    first = post_file(db_client, JPEG).json()["save"]
+    second = post_file(db_client, JPEG).json()["save"]
+
+    assert second["note_reused"] is True
+    assert second["note_text"] == first["note_text"]

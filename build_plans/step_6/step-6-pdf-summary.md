@@ -132,6 +132,7 @@ Add `uploaded_at` (from `uploads.created_at`) to `UploadResponse` and the fronte
 - Metadata has no contact name or email.
 
 **B12. Wording parity**
+**As built (6c):** the cases live in `frontend/src/lib/wording-cases.json` (lookup, save, note and evidence wording). `features/upload/wording.test.ts` runs them against the page's functions (`wording.ts`, `evidence.ts`, `messages.ts`), and `backend/tests/test_pdf_wording_parity.py` runs the same file against `services/pdf/wording.py`.
 **As built (6a):** the shared wording lives in `services/pdf/wording.py`; the parity test itself lands in 6c with the frontend export.
 **After the 6a review:** the parity test must also cover `wording.evidence_text` against `evidenceText` in `features/upload/evidence.ts` (6a review #3), not only the status strings.
 A test that loads the status strings from `wording.py` and from the frontend (`messages.ts`/`UploadForm.tsx` via a small exported map) and asserts they're the same, so the page and PDF can't drift.

@@ -1,0 +1,78 @@
+{
+  "_comment": "Step 6: the page and the PDF must use the same words. Both test suites check every case: frontend/src/features/upload/wording.test.ts and backend/tests/test_pdf_wording_parity.py.",
+  "lookup": [
+    { "input": { "status": "matched", "contact_id": "42" }, "expected": "Existing contact #42" },
+    { "input": { "status": "no_match" }, "expected": "New contact (not in HubSpot yet)" },
+    {
+      "input": { "status": "not_checked", "reason": "email missing or invalid" },
+      "expected": "Not checked: email missing or invalid"
+    },
+    { "input": { "status": "not_checked" }, "expected": "Not checked" },
+    {
+      "input": { "status": "failed", "reason": "HubSpot returned 500" },
+      "expected": "Lookup failed: HubSpot returned 500"
+    },
+    { "input": { "status": "failed" }, "expected": "Lookup failed" }
+  ],
+  "save": [
+    {
+      "input": { "status": "pending" },
+      "expected": "Save did not finish; check HubSpot before retrying"
+    },
+    { "input": { "status": "created", "contact_id": "77" }, "expected": "Created contact #77" },
+    {
+      "input": { "status": "updated", "contact_id": "77", "filled_fields": ["phone", "job_title"] },
+      "expected": "Updated contact #77: filled phone, job title"
+    },
+    {
+      "input": { "status": "unchanged", "contact_id": "42" },
+      "expected": "Already up to date (#42)"
+    },
+    {
+      "input": {
+        "status": "unchanged",
+        "contact_id": "42",
+        "conflicts": { "job_title": { "extracted": "CTO" } }
+      },
+      "expected": "Not changed (#42)"
+    },
+    {
+      "input": { "status": "needs_review", "reason": "phone is partial" },
+      "expected": "Needs review: phone is partial"
+    },
+    {
+      "input": { "status": "blocked", "reason": "no HubSpot token" },
+      "expected": "Not saved: no HubSpot token"
+    },
+    {
+      "input": { "status": "failed", "reason": "HubSpot returned 500" },
+      "expected": "Save failed: HubSpot returned 500"
+    },
+    { "input": { "status": "failed" }, "expected": "Save failed" },
+    { "input": { "status": "skipped" }, "expected": "Discarded: nothing was saved to HubSpot" }
+  ],
+  "note": [
+    { "input": { "status": "created", "note_id": "n1" }, "expected": "Note added to the timeline" },
+    {
+      "input": { "status": "unchanged", "note_id": "n1", "note_reused": true },
+      "expected": "Note already on the timeline"
+    },
+    { "input": { "status": "created" }, "expected": null }
+  ],
+  "evidence": [
+    { "input": { "legibility": "clear" }, "expected": "Read clearly" },
+    { "input": { "legibility": "absent", "source_text": "x" }, "expected": "Not on the card" },
+    {
+      "input": { "legibility": "partial", "source_text": "555-01?" },
+      "expected": "Partly readable — read as “555-01?”"
+    },
+    {
+      "input": { "legibility": "unreadable", "source_text": "ada.lov??@", "note": "blurred" },
+      "expected": "Unreadable — read as “ada.lov??@” (blurred)"
+    },
+    {
+      "input": { "legibility": "partial", "note": "cut off" },
+      "expected": "Partly readable (cut off)"
+    }
+  ]
+}

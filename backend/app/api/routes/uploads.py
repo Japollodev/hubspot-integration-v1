@@ -56,6 +56,8 @@ from app.services.hubspot.notes import (
 from app.services.hubspot.review import find_corrections, validate_review
 from app.services.hubspot.save import NoteRequest, SaveOutcome, save_contact
 from app.services.hubspot_files import HubSpotError, HubSpotFilesClient, get_hubspot_files
+from app.services.pdf import build_summary, render_summary
+from app.services.pdf.filename import summary_filename
 from app.services.uploads import read_and_validate
 
 logger = logging.getLogger(__name__)
@@ -257,6 +259,48 @@ async def get_upload_photo(
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
             "Content-Disposition": "inline",
+        },
+    )
+
+
+@router.get(
+    "/uploads/{upload_id}/summary.pdf",
+    response_class=Response,
+    responses={200: {"content": {"application/pdf": {}}, "description": "PDF summary"}},
+)
+async def get_upload_summary_pdf(
+    request: Request,
+    upload_id: uuid.UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> Response:
+    """Step 6: the import result as a downloadable PDF.
+
+    Built on request from the SAME data as `GET /uploads/{id}` (same `_load` + `_to_response`),
+    never stored, so it always matches the page, including right after a review save.
+    No authentication yet: see "After Step 9" in the build plan.
+    """
+    upload, extraction, save = await _load(session, upload_id)
+    settings: Settings = request.app.state.settings
+    resp = _to_response(
+        upload,
+        extraction,
+        save,
+        portal_id=settings.hubspot_portal_id,
+        app_base=settings.hubspot_app_base,
+    )
+    now = datetime.now(UTC)
+    summary = build_summary(resp, generated_at=now)
+    # Laying out a long note takes a moment: keep it off the event loop.
+    pdf = await asyncio.to_thread(render_summary, summary)
+    day = (resp.uploaded_at or now).astimezone(UTC).date()
+    filename = summary_filename(resp.contact.last_name if resp.contact else None, day)
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 

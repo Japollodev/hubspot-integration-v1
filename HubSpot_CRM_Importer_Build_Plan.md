@@ -29,10 +29,11 @@ Build `GET /` for the upload page and `POST /uploads` for the file. Submit one l
 **Why it's needed:** the API has no login. Anyone who can reach a deployed copy could:
 - create junk contacts in HubSpot with the server's token (Step 5a);
 - read a real contact's stored phone, name, job title and website, because conflicts return HubSpot's current value next to the card's value (Step 5b);
-- fill blank fields on any existing contact (Step 5b).
+- fill blank fields on any existing contact (Step 5b);
+- read any upload's photo (`GET /api/uploads/{id}/photo`, Step 5c) or its PDF summary with the contact's details (`GET /api/uploads/{id}/summary.pdf`, Step 6) by its ID.
 
 **Build:**
-1. Require authentication on every `/api/*` endpoint except `/api/health`. A shared access key or password is the minimum; a real user login is better.
+1. Require authentication on every `/api/*` endpoint except `/api/health`, including the read endpoints `/photo` and `/summary.pdf`. A shared access key or password is the minimum; a real user login is better.
 2. Record who made each HubSpot write (a `user` column on `contact_saves`).
 3. Rate-limit the write endpoints (`POST /api/uploads`, and Step 7's review save).
 4. Only then return HubSpot's stored values (conflicts) to the browser.

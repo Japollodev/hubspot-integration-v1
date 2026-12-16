@@ -3,6 +3,7 @@ import {
   ApiError,
   getOpenAIStatus,
   OPENAI_KEY_ERRORS,
+  summaryPdfUrl,
   uploadPhoto,
   type ContactLookupResult,
   type ContactSaveResult,
@@ -21,6 +22,7 @@ import { Toast } from '../../components/Toast';
 import { OpenAIKeyForm } from '../openai/OpenAIKeyForm';
 import { awaitsReview, canRetryReview, noteText, savedMessage } from '../review/messages';
 import { ReviewUpload } from '../review/ReviewUpload';
+import { lookupText, saveStatusText } from './wording';
 import { ContactCard } from './ContactCard';
 
 /** Keep in sync with MAX_UPLOAD_MB on the server; the server check is authoritative. */
@@ -324,34 +326,30 @@ function UploadResult({ result, onReview }: { result: UploadResponse; onReview: 
           </>
         )}
       </dl>
+      <p>
+        <a
+          href={summaryPdfUrl(result.id)}
+          download
+          className="text-sm font-medium text-blue-700 underline"
+        >
+          Download PDF summary
+        </a>
+      </p>
       {result.contact && <ContactCard contact={result.contact} />}
     </div>
   );
 }
 
 function CrmMatch({ crm }: { crm: ContactLookupResult }) {
-  switch (crm.status) {
-    case 'matched': {
-      const label = `Existing contact #${crm.contact_id}`;
-      return crm.record_url ? (
-        <a className="text-blue-700 underline" href={crm.record_url}>
-          {label}
-        </a>
-      ) : (
-        label
-      );
-    }
-    case 'no_match':
-      return 'New contact (not in HubSpot yet)';
-    case 'not_checked':
-      return crm.reason ? `Not checked: ${crm.reason}` : 'Not checked';
-    case 'failed':
-      return (
-        <span className="text-amber-800">
-          {crm.reason ? `Lookup failed: ${crm.reason}` : 'Lookup failed'}
-        </span>
-      );
+  const label = lookupText(crm);
+  if (crm.status === 'matched' && crm.record_url) {
+    return (
+      <a className="text-blue-700 underline" href={crm.record_url}>
+        {label}
+      </a>
+    );
   }
+  return crm.status === 'failed' ? <span className="text-amber-800">{label}</span> : <>{label}</>;
 }
 
 function ContactLink({ save, label }: { save: ContactSaveResult; label: string }) {
@@ -400,40 +398,19 @@ function SaveOutcome({ save }: { save: ContactSaveResult }) {
 }
 
 function SaveStatus({ save }: { save: ContactSaveResult }) {
-  const reason = save.reason ? `: ${save.reason}` : '';
+  const label = saveStatusText(save);
   switch (save.status) {
-    case 'pending':
-      return (
-        <span className="text-amber-800">Save did not finish; check HubSpot before retrying</span>
-      );
     case 'created':
-      return <ContactLink save={save} label={`Created contact #${save.contact_id}`} />;
     case 'updated':
-      return (
-        <ContactLink
-          save={save}
-          label={`Updated contact #${save.contact_id}: filled ${save.filled_fields.map(fieldLabel).join(', ')}`}
-        />
-      );
     case 'unchanged':
-      return (
-        <ContactLink
-          save={save}
-          label={
-            Object.keys(save.conflicts).length > 0
-              ? `Not changed (#${save.contact_id})`
-              : `Already up to date (#${save.contact_id})`
-          }
-        />
-      );
+      return <ContactLink save={save} label={label} />;
+    case 'pending':
     case 'needs_review':
-      return <span className="text-amber-800">{`Needs review${reason}`}</span>;
-    case 'blocked':
-      return <span className="text-slate-700">{`Not saved${reason}`}</span>;
     case 'failed':
-      return <span className="text-amber-800">{`Save failed${reason}`}</span>;
+      return <span className="text-amber-800">{label}</span>;
+    case 'blocked':
     case 'skipped':
-      return <span className="text-slate-700">Discarded: nothing was saved to HubSpot</span>;
+      return <span className="text-slate-700">{label}</span>;
   }
 }
 

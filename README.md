@@ -109,6 +109,25 @@ Every save also adds one **Note** to the contact's HubSpot timeline (associated 
 it creates a `step5-*@example.com` contact and deletes it, fills the blank-phone seed's phone
 and resets it, and (with `HUBSPOT_CONFLICT_EMAIL`) checks a conflict leaves HubSpot unchanged.
 
+## PDF summary (Step 6)
+
+`GET /api/uploads/{id}/summary.pdf` downloads a PDF of the import result: upload details, each
+contact field and how clearly it was read, review corrections, the HubSpot lookup and save
+status, held conflicts (uploaded value only), the timeline note, and a link to the HubSpot
+record when the contact was created, updated or already up to date. The page shows a
+**Download PDF summary** link under every upload result.
+
+- **Same data as the page.** The PDF is built on request from the same response as
+  `GET /api/uploads/{id}` and is never stored, so it always matches the page, including right
+  after a review save. Status wording is shared: `frontend/src/lib/wording-cases.json` is checked
+  by both the frontend tests and `backend/tests/test_pdf_wording_parity.py`.
+- **Plain text only.** Card and note text is drawn as text (fpdf2, bundled DejaVu Sans), never
+  as markup or links; the only link is the HubSpot record URL the server builds.
+- **Record links** use `HUBSPOT_APP_BASE` (default `https://app.hubspot.com`; EU-hosted accounts
+  use `https://app-eu1.hubspot.com`) and need `HUBSPOT_PORTAL_ID`.
+- **No authentication yet**: anyone with an upload ID can download its PDF or photo. See
+  "After Step 9" in the build plan.
+
 ## Layout
 ```
 backend/app/

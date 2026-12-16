@@ -159,6 +159,10 @@ export const getUpload = (id: string, signal?: AbortSignal) =>
 /** GET /api/uploads/:id/photo — the stored photo, shown next to the fields on the review page. */
 export const uploadPhotoUrl = (id: string) => `${API_BASE}/uploads/${encodeURIComponent(id)}/photo`;
 
+/** Step 6: the PDF summary, built on request from the same data as the page. */
+export const summaryPdfUrl = (id: string) =>
+  `${API_BASE}/uploads/${encodeURIComponent(id)}/summary.pdf`;
+
 /** The values a person confirms on the review page (Step 5c). Empty string = blank. */
 export interface ReviewValues {
   first_name: string;

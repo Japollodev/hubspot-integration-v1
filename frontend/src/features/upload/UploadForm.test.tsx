@@ -247,6 +247,28 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     expect(link).toHaveAttribute('target', '_blank');
   });
 
+  it('links the PDF summary for the upload (Step 6)', async () => {
+    mockApi({ '/api/openai/status': noServerKey, '/api/uploads': { status: 200, body: result } });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    const link = await screen.findByRole('link', { name: 'Download PDF summary' });
+    expect(link).toHaveAttribute('href', '/api/uploads/6f1c/summary.pdf');
+    expect(link).toHaveAttribute('download');
+  });
+
+  it('links the PDF summary even when nothing was saved', async () => {
+    const save = { ...result.save!, status: 'needs_review' as const, reason: 'phone is partial' };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: { ...result, save } },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    expect(await screen.findByRole('link', { name: 'Download PDF summary' })).toBeInTheDocument();
+  });
+
   it('shows the sample contact fields after upload', async () => {
     mockApi({ '/api/openai/status': noServerKey, '/api/uploads': { status: 200, body: result } });
     render(<UploadForm />);
