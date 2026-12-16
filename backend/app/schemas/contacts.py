@@ -45,6 +45,8 @@ class ContactSaveResult(BaseModel):
     note_id: str | None = None
     # True when note_id is an earlier upload's note (same photo): this save added no note.
     note_reused: bool = False
+    # Plain text of the timeline note as sent (Step 6 PDF). None on rows from before Step 6.
+    note_text: str | None = None
     reason: str | None = None
     corrections: dict[str, FieldCorrection] = {}
 

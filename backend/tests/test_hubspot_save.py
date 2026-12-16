@@ -572,3 +572,28 @@ def test_unclear_notes_evidence_is_not_a_contact_field_reason() -> None:
     reasons = review_reasons(SAMPLE_HANDWRITTEN)
     assert "phone is partial" in reasons
     assert not any(r.startswith("notes") for r in reasons)
+
+
+def test_note_text_is_kept_with_the_note() -> None:
+    note = NoteRequest(NOTE.body_html, NOTE.timestamp, text="Business card upload\nUploaded x")
+    outcome, _ = run_save(create_then_note, note=note)
+    assert (outcome.note_id, outcome.note_text) == ("n1", "Business card upload\nUploaded x")
+
+
+def test_reused_note_copies_its_text() -> None:
+    repeat = NoteRequest(
+        NOTE.body_html,
+        NOTE.timestamp,
+        existing={"42": "n-first"},
+        text="new text, not sent",
+        existing_text={"n-first": "Business card upload\nUploaded earlier"},
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json=contact_json(firstname="Ada", lastname="Lovelace", phone="+1 555 0100")
+        )
+
+    outcome, _ = run_save(handler, note=repeat)
+    assert (outcome.note_id, outcome.note_reused) == ("n-first", True)
+    assert outcome.note_text == "Business card upload\nUploaded earlier"

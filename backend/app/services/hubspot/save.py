@@ -64,6 +64,8 @@ class SaveOutcome:
     # True when `note_id` is an earlier upload's note (same photo, same contact): no note was
     # added by this save.
     note_reused: bool = False
+    # Plain text of the note (Step 6 PDF). None when no note, or a reused pre-Step-6 note.
+    note_text: str | None = None
     reason: str | None = None
 
 
@@ -82,6 +84,10 @@ class NoteRequest:
     # contact ID -> note ID already saved for an earlier upload of the SAME photo (sha256).
     # A repeat upload reuses that note instead of adding a second one.
     existing: Mapping[str, str] = field(default_factory=dict)
+    # Plain text of this note, stored for the Step 6 PDF (see notes.build_note_text).
+    text: str | None = None
+    # note ID -> its stored plain text, for the reused case. Missing for pre-Step-6 rows.
+    existing_text: Mapping[str, str] = field(default_factory=dict)
 
 
 def _label(name: str) -> str:
@@ -215,7 +221,9 @@ async def _add_note(
     reused = note.existing.get(outcome.contact_id)
     if reused is not None:
         # Same photo, same contact: no second note.
-        return replace(outcome, note_id=reused, note_reused=True)
+        return replace(
+            outcome, note_id=reused, note_reused=True, note_text=note.existing_text.get(reused)
+        )
     if notes is None:
         return _with_reason(outcome, "note not saved: no HubSpot token")
     try:
@@ -225,7 +233,7 @@ async def _add_note(
     except Exception:
         logger.exception("Unexpected error while adding the HubSpot note")
         return _with_reason(outcome, "note not saved: unexpected error")
-    return replace(outcome, note_id=note_id)
+    return replace(outcome, note_id=note_id, note_text=note.text)
 
 
 def _with_reason(outcome: SaveOutcome, extra: str) -> SaveOutcome:

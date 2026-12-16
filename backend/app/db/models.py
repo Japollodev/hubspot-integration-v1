@@ -170,6 +170,9 @@ class ContactSave(Base):
     hubspot_note_id: Mapped[str | None] = mapped_column(String(64))
     # True when hubspot_note_id belongs to an earlier upload of the same photo (no note added).
     note_reused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # Plain text of the note that was sent (heading, date, one line per point), before HTML
+    # escaping. Shown in the Step 6 PDF. NULL on rows saved before Step 6.
+    note_text: Mapped[str | None] = mapped_column(Text)
     # Why it was held, blocked or failed. Safe to show; never contains secrets.
     reason: Mapped[str | None] = mapped_column(Text)
     # {field: {"extracted": str | None, "confirmed": str | None}} for each value the user changed

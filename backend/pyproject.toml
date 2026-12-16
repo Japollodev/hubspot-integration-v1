@@ -16,6 +16,7 @@ dependencies = [
     "pillow>=13.0.0",
     "pillow-heif>=1.8.1",
     "email-validator",
+    "fpdf2>=2.8",
 ]
 
 [dependency-groups]
@@ -24,6 +25,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "httpx2>=2.16.0",
+    "pypdf>=5",
 ]
 
 [tool.uv]

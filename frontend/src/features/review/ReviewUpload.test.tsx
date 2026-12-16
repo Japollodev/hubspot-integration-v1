@@ -12,6 +12,7 @@ const handwritten: UploadResponse = {
   content_type: 'image/png',
   size_bytes: 2048,
   sha256: 'abc',
+  uploaded_at: '2026-12-16T10:00:00Z',
   hubspot: { status: 'uploaded', file_id: '987', url: null, error: null },
   crm: { status: 'no_match', email: null, contact_id: null, record_url: null, reason: null },
   save: {
@@ -22,6 +23,7 @@ const handwritten: UploadResponse = {
     conflicts: {},
     note_id: null,
     note_reused: false,
+    note_text: null,
     reason: 'handwritten notes are reviewed before saving; phone is partial',
     corrections: {},
   },

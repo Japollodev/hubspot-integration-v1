@@ -102,6 +102,35 @@ def build_note_body(
     return body
 
 
+MAX_NOTE_TEXT_CHARS = 10_000
+
+
+def build_note_text(
+    source_kind: SourceKind,
+    *,
+    uploaded_at: datetime,
+    notes: str | None = None,
+    file_url: str | None = None,
+    max_chars: int = MAX_NOTE_TEXT_CHARS,
+) -> str:
+    """Plain-text twin of `build_note_body`, stored for the Step 6 PDF.
+
+    Same content, same order: heading, date, photo link (http(s) only), one "- " line per point.
+    Never rendered as HTML, so nothing is escaped here; the PDF draws it as text.
+    """
+    lines = [
+        HEADINGS[source_kind],
+        f"Uploaded {uploaded_at.strftime('%Y-%m-%d %H:%M %Z').strip()}",
+    ]
+    if file_url and urlsplit(file_url).scheme in ("http", "https"):
+        lines.append(f"Photo: {file_url}")
+    lines += [f"- {line.strip()}" for line in (notes or "").splitlines() if line.strip()]
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        text = text[: max_chars - 1].rstrip() + "…"
+    return text
+
+
 class HubSpotNotesClient:
     def __init__(self, http: httpx.AsyncClient, *, token: str) -> None:
         self._http = http

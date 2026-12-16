@@ -1,6 +1,7 @@
 """Response contract for /api/uploads (mirrored in frontend/src/lib/api.ts)."""
 
 import uuid
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -46,6 +47,8 @@ class ContactFields(BaseModel):
 
 class UploadResponse(BaseModel):
     id: uuid.UUID
+    # When the upload was stored (Step 6 PDF). None only for objects built outside the DB.
+    uploaded_at: datetime | None = None
     filename: str
     content_type: str
     size_bytes: int

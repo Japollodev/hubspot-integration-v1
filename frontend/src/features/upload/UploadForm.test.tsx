@@ -16,6 +16,7 @@ const result: UploadResponse = {
   content_type: 'image/jpeg',
   size_bytes: 12345,
   sha256: 'abc',
+  uploaded_at: '2026-12-16T10:00:00Z',
   hubspot: { status: 'uploaded', file_id: '987', url: null, error: null },
   crm: {
     status: 'matched',
@@ -32,6 +33,7 @@ const result: UploadResponse = {
     conflicts: {},
     note_id: null,
     note_reused: false,
+    note_text: null,
     reason: null,
     corrections: {},
   },

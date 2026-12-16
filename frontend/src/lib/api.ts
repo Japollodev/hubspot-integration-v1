@@ -126,6 +126,8 @@ export interface ContactSaveResult {
   note_id: string | null;
   /** True when note_id is an earlier upload's note (same photo): this save added no note. */
   note_reused: boolean;
+  /** Plain text of the note as sent (Step 6 PDF). null on saves from before Step 6. */
+  note_text: string | null;
   reason: string | null;
   /** Values the user changed on the review page (Step 5c). */
   corrections: Record<string, { extracted: string | null; confirmed: string | null }>;
@@ -133,6 +135,8 @@ export interface ContactSaveResult {
 
 export interface UploadResponse {
   id: string;
+  /** ISO timestamp of when the upload was stored. */
+  uploaded_at: string | null;
   filename: string;
   content_type: string;
   size_bytes: number;

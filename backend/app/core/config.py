@@ -3,8 +3,9 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -65,11 +66,24 @@ class Settings(BaseSettings):
     # also allows creating the Step 5c timeline notes (POST /crm/v3/objects/notes).
     hubspot_access_token: SecretStr | None = None
     hubspot_portal_id: str | None = None
+    # Base of HubSpot record links (Step 6 PDF and the page). EU-hosted accounts use
+    # https://app-eu1.hubspot.com. Must be https: it becomes a clickable link.
+    hubspot_app_base: str = "https://app.hubspot.com"
     hubspot_api_base: str = "https://api.hubapi.com"
     hubspot_files_folder: str = "/crm-importer/uploads"
     hubspot_timeout_s: float = 30.0
     # Contact lookups run inline on every upload, so they fail fast instead of stalling it.
     hubspot_lookup_timeout_s: float = 8.0
+
+    @field_validator("hubspot_app_base")
+    @classmethod
+    def _https_app_base(cls, value: str) -> str:
+        parts = urlsplit(value)
+        if parts.scheme != "https" or not parts.netloc or parts.path not in ("", "/"):
+            raise ValueError(
+                "HUBSPOT_APP_BASE must be an https origin, e.g. https://app.hubspot.com"
+            )
+        return f"https://{parts.netloc}"
 
     @property
     def server_openai_key(self) -> str | None:

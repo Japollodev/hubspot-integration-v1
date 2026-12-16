@@ -48,7 +48,12 @@ from app.services.hubspot.account import account_verified, require_verified_acco
 from app.services.hubspot.contacts import HubSpotContactsClient, get_hubspot_contacts
 from app.services.hubspot.email import normalize_email
 from app.services.hubspot.lookup import contact_record_url, lookup_contact
-from app.services.hubspot.notes import HubSpotNotesClient, build_note_body, get_hubspot_notes
+from app.services.hubspot.notes import (
+    HubSpotNotesClient,
+    build_note_body,
+    build_note_text,
+    get_hubspot_notes,
+)
 from app.services.hubspot.review import find_corrections, validate_review
 from app.services.hubspot.save import NoteRequest, SaveOutcome, save_contact
 from app.services.hubspot_files import HubSpotError, HubSpotFilesClient, get_hubspot_files
@@ -83,6 +88,8 @@ async def create_upload(
     )
     session.add(upload)
     await session.commit()
+    # created_at is set by the database; load it now (async sessions can't lazy-load later).
+    await session.refresh(upload, attribute_names=["created_at"])
 
     # 2. Contact extraction (OpenAI with the user's key), stored against the upload.
     #    Failures are recorded on the row, not raised -- except an invalid key (raised below,
@@ -109,7 +116,12 @@ async def create_upload(
             error=str(exc),
         )
     else:
-        lookup = await lookup_contact(contacts, fields.email, portal_id=settings.hubspot_portal_id)
+        lookup = await lookup_contact(
+            contacts,
+            fields.email,
+            portal_id=settings.hubspot_portal_id,
+            app_base=settings.hubspot_app_base,
+        )
         extraction = ContactExtraction(
             upload_id=upload.id,
             extractor=extractor.name,
@@ -187,7 +199,13 @@ async def create_upload(
             status_code=401,
             details={"upload_id": str(upload.id)},
         )
-    return _to_response(upload, extraction, save, portal_id=settings.hubspot_portal_id)
+    return _to_response(
+        upload,
+        extraction,
+        save,
+        portal_id=settings.hubspot_portal_id,
+        app_base=settings.hubspot_app_base,
+    )
 
 
 @router.get("/uploads/{upload_id}")
@@ -199,7 +217,13 @@ async def get_upload(
     """Read an upload and its extracted contact back from Postgres (never loads the photo bytes)."""
     upload, extraction, save = await _load(session, upload_id)
     settings: Settings = request.app.state.settings
-    return _to_response(upload, extraction, save, portal_id=settings.hubspot_portal_id)
+    return _to_response(
+        upload,
+        extraction,
+        save,
+        portal_id=settings.hubspot_portal_id,
+        app_base=settings.hubspot_app_base,
+    )
 
 
 @router.get("/uploads/{upload_id}/photo")
@@ -260,7 +284,13 @@ async def save_reviewed_upload(
     upload, extraction, save = await _load(session, upload_id, lock_save=True)
     if save is None or not _can_review(save, extraction):
         await session.commit()  # release the row lock
-        return _to_response(upload, extraction, save, portal_id=settings.hubspot_portal_id)
+        return _to_response(
+            upload,
+            extraction,
+            save,
+            portal_id=settings.hubspot_portal_id,
+            app_base=settings.hubspot_app_base,
+        )
 
     if save.status == ContactSaveStatus.FAILED:
         # A timed-out create may have succeeded. A different email would bypass its lookup.
@@ -312,7 +342,13 @@ async def save_reviewed_upload(
             "corrected_fields": sorted(save.corrections or {}),
         },
     )
-    return _to_response(upload, extraction, save, portal_id=settings.hubspot_portal_id)
+    return _to_response(
+        upload,
+        extraction,
+        save,
+        portal_id=settings.hubspot_portal_id,
+        app_base=settings.hubspot_app_base,
+    )
 
 
 @router.post("/uploads/{upload_id}/discard")
@@ -330,7 +366,13 @@ async def discard_reviewed_upload(
         save.reason = "discarded on the review page"
     await session.commit()
     settings: Settings = request.app.state.settings
-    return _to_response(upload, extraction, save, portal_id=settings.hubspot_portal_id)
+    return _to_response(
+        upload,
+        extraction,
+        save,
+        portal_id=settings.hubspot_portal_id,
+        app_base=settings.hubspot_app_base,
+    )
 
 
 async def _load(
@@ -397,7 +439,7 @@ async def _note_request(
     """
     now = datetime.now(UTC)
     earlier = await session.execute(
-        select(ContactSave.hubspot_contact_id, ContactSave.hubspot_note_id)
+        select(ContactSave.hubspot_contact_id, ContactSave.hubspot_note_id, ContactSave.note_text)
         .join(Upload, Upload.id == ContactSave.upload_id)
         .where(
             Upload.sha256 == upload.sha256,
@@ -408,15 +450,22 @@ async def _note_request(
         .order_by(ContactSave.created_at)
     )
     existing: dict[str, str] = {}
-    for contact_id, note_id in earlier.all():
+    existing_text: dict[str, str] = {}
+    for contact_id, note_id, note_text in earlier.all():
         if contact_id and note_id:  # both filtered NOT NULL above; this narrows the types
             existing.setdefault(contact_id, note_id)
+            if note_text:
+                existing_text.setdefault(note_id, note_text)
     return NoteRequest(
         body_html=build_note_body(
             source_kind, uploaded_at=uploaded_at, notes=notes_text, file_url=upload.hubspot_url
         ),
         timestamp=now,
         existing=existing,
+        text=build_note_text(
+            source_kind, uploaded_at=uploaded_at, notes=notes_text, file_url=upload.hubspot_url
+        ),
+        existing_text=existing_text,
     )
 
 
@@ -427,16 +476,19 @@ def _record_outcome(save: ContactSave, outcome: SaveOutcome) -> None:
     save.conflicts = outcome.conflicts or None
     save.hubspot_note_id = outcome.note_id
     save.note_reused = outcome.note_reused
+    save.note_text = outcome.note_text
     save.reason = outcome.reason
 
 
-def _save_result(save: ContactSave | None, *, portal_id: str | None) -> ContactSaveResult | None:
+def _save_result(
+    save: ContactSave | None, *, portal_id: str | None, app_base: str
+) -> ContactSaveResult | None:
     if save is None:
         return None
     return ContactSaveResult(
         status=save.status,
         contact_id=save.hubspot_contact_id,
-        record_url=contact_record_url(portal_id, save.hubspot_contact_id),
+        record_url=contact_record_url(portal_id, save.hubspot_contact_id, app_base=app_base),
         filled_fields=list(save.filled_fields or []),
         conflicts={
             name: FieldConflict(extracted=str(c.get("extracted", "")))
@@ -444,6 +496,7 @@ def _save_result(save: ContactSave | None, *, portal_id: str | None) -> ContactS
         },
         note_id=save.hubspot_note_id,
         note_reused=bool(save.note_reused),
+        note_text=save.note_text,
         reason=save.reason,
         corrections={
             name: FieldCorrection.model_validate(c) for name, c in (save.corrections or {}).items()
@@ -457,6 +510,7 @@ def _to_response(
     save: ContactSave | None,
     *,
     portal_id: str | None,
+    app_base: str,
 ) -> UploadResponse:
     crm = None
     if extraction is not None and extraction.hubspot_lookup_status is not None:
@@ -469,11 +523,14 @@ def _to_response(
                 else None
             ),
             contact_id=extraction.hubspot_contact_id,
-            record_url=contact_record_url(portal_id, extraction.hubspot_contact_id),
+            record_url=contact_record_url(
+                portal_id, extraction.hubspot_contact_id, app_base=app_base
+            ),
             reason=extraction.hubspot_lookup_error,
         )
     return UploadResponse(
         id=upload.id,
+        uploaded_at=upload.created_at,
         filename=upload.original_filename,
         content_type=upload.content_type,
         size_bytes=upload.size_bytes,
@@ -485,7 +542,7 @@ def _to_response(
             error=upload.hubspot_error,
         ),
         crm=crm,
-        save=_save_result(save, portal_id=portal_id),
+        save=_save_result(save, portal_id=portal_id, app_base=app_base),
         contact=(
             ContactFields(
                 extractor=extraction.extractor,

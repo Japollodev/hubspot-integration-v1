@@ -14,6 +14,7 @@ from app.services.hubspot.notes import (
     TRUNCATED_HTML,
     HubSpotNotesClient,
     build_note_body,
+    build_note_text,
 )
 from app.services.hubspot_files import HubSpotError
 
@@ -156,3 +157,28 @@ def test_create_note_unreachable() -> None:
 
     with pytest.raises(HubSpotError, match="unreachable during note create"):
         run_create(down)
+
+
+def test_note_text_is_the_plain_twin_of_the_body() -> None:
+    text = build_note_text(
+        "handwritten_notes",
+        uploaded_at=datetime(2026, 12, 16, 10, 0, tzinfo=UTC),
+        notes="call <b>Tuesday</b>\n\n send deck ",
+        file_url="javascript:alert(1)",
+    )
+    assert text.splitlines() == [
+        "Handwritten notes upload",
+        "Uploaded 2026-12-16 10:00 UTC",
+        "- call <b>Tuesday</b>",  # plain text: not escaped, the PDF draws it as text
+        "- send deck",
+    ]
+
+
+def test_note_text_is_capped() -> None:
+    text = build_note_text(
+        "handwritten_notes",
+        uploaded_at=datetime(2026, 12, 16, tzinfo=UTC),
+        notes="x" * 20_000,
+        max_chars=1_000,
+    )
+    assert len(text) == 1_000 and text.endswith("…")

@@ -72,6 +72,7 @@ Shared wording: put the status strings in one place (`services/pdf/wording.py`) 
 - Add `contact_saves.note_text` (Text, nullable): the **plain text** of the note that was sent (heading, date line, one line per talking point), before HTML escaping.
 - Set it in `save._add_note` alongside `note_id`; for `note_reused`, copy the earlier row's `note_text`.
 - Return it as `save.note_text` in `UploadResponse`.
+- **As built:** the migration is `0009_note_text` (`0008` was already used by 5c's `note_reused`).
 - Rows from before 6 have `note_text = NULL`: the PDF falls back to rebuilding it from `extraction.source_kind` + confirmed notes (corrections) or extracted notes, marked "(reconstructed)".
 
 **B5. Upload date in the response**
@@ -131,6 +132,7 @@ Add `uploaded_at` (from `uploads.created_at`) to `UploadResponse` and the fronte
 - Metadata has no contact name or email.
 
 **B12. Wording parity**
+**As built (6a):** the shared wording lives in `services/pdf/wording.py`; the parity test itself lands in 6c with the frontend export.
 A test that loads the status strings from `wording.py` and from the frontend (`messages.ts`/`UploadForm.tsx` via a small exported map) and asserts they're the same, so the page and PDF can't drift.
 
 **B13. Route tests** (`tests/test_uploads.py`, Postgres)

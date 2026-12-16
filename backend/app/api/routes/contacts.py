@@ -22,4 +22,6 @@ async def lookup(
     settings: Settings = request.app.state.settings
     if settings.environment == "production":
         raise AppError("Not Found", code="http_error", status_code=404)
-    return await lookup_contact(client, body.email, portal_id=settings.hubspot_portal_id)
+    return await lookup_contact(
+        client, body.email, portal_id=settings.hubspot_portal_id, app_base=settings.hubspot_app_base
+    )
