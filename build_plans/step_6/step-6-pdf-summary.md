@@ -142,7 +142,7 @@ A test that loads the status strings from `wording.py` and from the frontend (`m
 - 404 for an unknown ID.
 - The PDF's text matches `GET /api/uploads/{id}` for: a created contact, a held conflict, a review save with corrections, a failed extraction.
 - `note_text` stored on save and returned; copied for `note_reused`.
-- Migration 0008 upgrades and downgrades cleanly.
+- Migration 0008 upgrades and downgrades cleanly. **As built:** the migration is 0009. The downgrade is checked by hand, not by a test (6b/6c review #4): `cd backend && uv run alembic downgrade -1 && uv run alembic upgrade head` against the dev DB.
 
 **B14. Frontend tests**
 - The download link appears with the right `href` after an upload and after a review save.

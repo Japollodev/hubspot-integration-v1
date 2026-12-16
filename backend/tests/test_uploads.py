@@ -1166,17 +1166,27 @@ def test_reused_note_copies_its_stored_text(db_client: TestClient, clean_db: str
             return httpx.Response(201, json={"id": "77", "properties": {"email": "x"}})
         if not created["done"]:
             return hubspot_contact_not_found()
-        return existing_contact(
-            firstname="Ada",
-            lastname="Lovelace",
-            phone=SAMPLE_VALUES["phone"],
-            jobtitle=SAMPLE_VALUES["job_title"],
-            website=SAMPLE_VALUES["website"],
+        # Same contact both times (id 77): reuse is keyed by contact ID (6b/6c review #2).
+        return httpx.Response(
+            200,
+            json={
+                "id": "77",
+                "properties": {
+                    "email": SAMPLE_VALUES["email"],
+                    "firstname": "Ada",
+                    "lastname": "Lovelace",
+                    "phone": SAMPLE_VALUES["phone"],
+                    "jobtitle": SAMPLE_VALUES["job_title"],
+                    "website": SAMPLE_VALUES["website"],
+                },
+            },
         )
 
     use_contacts(db_client, handler, [])
     first = post_file(db_client, JPEG).json()["save"]
     second = post_file(db_client, JPEG).json()["save"]
 
-    assert second["note_reused"] is True
+    assert (second["contact_id"], second["note_id"]) == ("77", first["note_id"])
+    assert second["note_reused"] is True  # precondition for the behaviour below
+    assert first["note_text"] is not None
     assert second["note_text"] == first["note_text"]

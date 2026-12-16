@@ -98,3 +98,12 @@ def test_clean_text_removes_controls_and_clips() -> None:
     assert clean_text("call Tuesday\r\nsend\tdeck") == "call Tuesday send deck"
     clipped = clean_text("a" * 600)
     assert len(clipped) == 500 and clipped.endswith("…")
+
+
+def test_wrapped_text_is_left_aligned_with_single_spaces() -> None:
+    """6b/6c review #1: justified lines came back as "Needs  review:  handwritten  ..."."""
+    reason = "handwritten notes are reviewed before saving; phone is partial; " * 3
+    reader = render(save={"status": "needs_review", "reason": reason.strip()})
+    text = text_of(reader)
+    assert "Needs review: handwritten notes are reviewed" in text
+    assert "  " not in text

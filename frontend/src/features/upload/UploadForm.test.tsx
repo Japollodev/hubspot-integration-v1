@@ -257,6 +257,47 @@ describe('UploadForm (with a saved OpenAI key)', () => {
     expect(link).toHaveAttribute('download');
   });
 
+  it.each([
+    ['save', 'created' as const],
+    ['discard', 'skipped' as const],
+  ])('links the PDF summary after a review %s (Step 6, review #3)', async (action, finalStatus) => {
+    const handwritten = {
+      ...result,
+      id: 'u1',
+      save: {
+        ...result.save!,
+        status: 'needs_review' as const,
+        contact_id: null,
+        record_url: null,
+        reason: 'handwritten notes are reviewed before saving',
+      },
+      contact: {
+        ...result.contact!,
+        source_kind: 'handwritten_notes' as const,
+        notes: 'Met at the meetup',
+      },
+    };
+    const after = {
+      ...handwritten,
+      save: { ...handwritten.save, status: finalStatus, contact_id: '77', reason: null },
+    };
+    mockApi({
+      '/api/openai/status': noServerKey,
+      '/api/uploads': { status: 200, body: handwritten },
+      [`/api/uploads/u1/${action}`]: { status: 200, body: after },
+    });
+    render(<UploadForm />);
+    selectAndUpload();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Review before saving' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: action === 'save' ? 'Save to HubSpot' : 'Discard' }),
+    );
+
+    const link = await screen.findByRole('link', { name: 'Download PDF summary' });
+    expect(link).toHaveAttribute('href', '/api/uploads/u1/summary.pdf');
+  });
+
   it('links the PDF summary even when nothing was saved', async () => {
     const save = { ...result.save!, status: 'needs_review' as const, reason: 'phone is partial' };
     mockApi({

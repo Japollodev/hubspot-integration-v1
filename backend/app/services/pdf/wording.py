@@ -1,8 +1,9 @@
 """Status wording shared by the PDF summary. Kept identical to the page.
 
-The page's wording lives in `frontend/src/features/upload/UploadForm.tsx` (CrmMatch,
-SaveStatus), `features/upload/evidence.ts` and `features/review/messages.ts`. When you change
-one, change the other: Step 6c adds a test that fails if they drift.
+The page's twin is `frontend/src/features/upload/wording.ts` (lookup and save status), plus
+`features/upload/evidence.ts` (evidenceText) and `features/review/messages.ts` (noteText).
+`frontend/src/lib/wording-cases.json` holds cases that both test suites check
+(`tests/test_pdf_wording_parity.py` here), so changing one side alone fails a test.
 """
 
 from app.schemas.contacts import ContactLookupResult, ContactSaveResult

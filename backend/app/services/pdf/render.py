@@ -13,6 +13,7 @@ import logging
 import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
@@ -59,6 +60,14 @@ def clean_text(
 
 
 class _SummaryPDF(FPDF):
+    def multi_cell(self, *args: Any, **kwargs: Any) -> Any:
+        # Left-aligned, never justified (fpdf2's default). Justifying stretches the gaps in a
+        # wrapped line, and those gaps come back as extra spaces when the text is copied or
+        # searched ("Needs  review"), so the PDF's words would differ from the page's
+        # (6b/6c review #1).
+        kwargs.setdefault("align", "L")
+        return super().multi_cell(*args, **kwargs)
+
     def footer(self) -> None:
         self.set_y(-12)
         self.set_font(FONT, size=SMALL_PT)
